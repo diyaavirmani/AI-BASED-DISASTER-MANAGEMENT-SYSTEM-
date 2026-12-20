@@ -5,7 +5,7 @@ import mlflow
 from src.data_pipeline.dataset_builder import build_dataloaders
 from src.models.unet import DamageSegmentationModel
 from src.models.hrnet import HRNetSegmentationModel
-from src.training.losses import CombinedLoss
+from src.models.losses import CombinedLoss
 from src.training.metrics import compute_all_metrics
 
 
@@ -104,12 +104,12 @@ def train(config):
     train_loader, val_loader = build_dataloaders(config)
 
     # MODEL
-    if config["model"]["model_architecture"] == "unet":
+    if config["model"]["architecture"] == "unet":
         model = DamageSegmentationModel(config).to(device)
-    elif config["model"]["model_architecture"] == "hrnet":
+    elif config["model"]["architecture"] == "hrnet":
         model = HRNetSegmentationModel(config).to(device)
     else:
-        raise ValueError(f"Unknown model architecture: {config['model']['model_architecture']}")
+        raise ValueError(f"Unknown model architecture: {config['model']['architecture']}")
 
     # LOSS
     loss_fn = CombinedLoss()

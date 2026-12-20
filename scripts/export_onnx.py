@@ -121,7 +121,5 @@ if __name__ == '__main__':
     validate_onnx(ckpt_path, onnx_path, config)
     benchmark(ckpt_path, onnx_path, config)
 
-    # Update config to use ONNX for production inference
     print(f"\nONNX model ready: {onnx_path}")
-    print("Update configs/config.yaml paths.active_checkpoint to the .onnx path")
-    print("or keep the .pth path — tasks.py handles both formats")
+    print("The API still loads the .pth weights; it cannot serve the .onnx file yet.")

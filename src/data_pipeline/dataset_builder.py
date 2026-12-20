@@ -86,17 +86,3 @@ def build_dataloaders(config):
     )
     
     return train_loader, val_loader
-
-config = {
-    "image_dir": "./data/images",
-    "label_dir": "./data/labels",
-    "batch_size": 16
-}
-
-train_loader, val_loader, test_loader = DisasterDataset.build_dataloaders(config)
-
-dataset = train_loader.dataset
-img, mask = dataset[0]
-
-print(img.shape)
-print(mask.shape)

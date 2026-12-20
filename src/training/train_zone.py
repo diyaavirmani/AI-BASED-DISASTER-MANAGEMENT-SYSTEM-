@@ -39,9 +39,11 @@ def train_zone_predictor(
 
     Notes
     -----
-    This is currently a placeholder. Implementation should include model
-    instantiation, loss functions, and checkpoint management.
+    Not implemented. This used to return a made-up path and zero metrics.
+    The LSTM is trained in notebooks/DisasterAI_LSTM_Training.ipynb for now;
+    a real training script comes with the phase 4 risk model.
     """
-    logger.info(f"Starting zone predictor training for {epochs} epochs")
-    logger.info(f"Sequence length: {sequence_length}")
-    return ("/path/to/zone_model.pt", {"val_loss": 0.0, "val_acc": 0.0})
+    raise NotImplementedError(
+        "train_zone_predictor is not implemented; the LSTM is trained in "
+        "notebooks/DisasterAI_LSTM_Training.ipynb (phase 4 replaces it)"
+    )
