@@ -1,0 +1,8 @@
+# Lint settings for `ruff check .` (run by `make lint` and CI).
+# For now this catches only real bugs: syntax errors and undefined names.
+# Add more rules as the code is cleaned up.
+target-version = "py311"
+extend-exclude = ["notebooks", "docs/archive"]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]
