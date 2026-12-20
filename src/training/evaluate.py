@@ -9,6 +9,7 @@ import yaml
 from src.data_pipeline.dataset_builder import build_dataloaders
 from src.models.unet import load_trained_model
 from src.training.metrics import compute_all_metrics
+from src.core.damage import DamageClass
 
 def run_inference_on_test_set(model, test_loader, device):
     """
@@ -161,7 +162,7 @@ def evaluate(checkpoint_path, config):
     predictions, labels = run_inference_on_test_set(model, test_loader, device)
     
     # Compute metrics
-    class_names = ["no_damage", "minor", "major", "destroyed"]
+    class_names = [cls.label for cls in DamageClass]
     report = compute_full_report(predictions, labels, class_names)
     
     # Visualise
@@ -181,7 +182,7 @@ if __name__ == "__main__":
     with open("configs/config.yaml", "r") as f:
         config = yaml.safe_load(f)
     
-    checkpoint_path = "checkpoints/damage_model.pth"
+    checkpoint_path = config["paths"]["active_checkpoint"]
     if os.path.exists(checkpoint_path):
         evaluate(checkpoint_path, config)
     else:

@@ -44,27 +44,24 @@ class DamageAssessment(Base):
     event_id     = Column(Integer, ForeignKey("disaster_events.id"), nullable=False)
     assessed_at  = Column(DateTime, default=datetime.utcnow)
     
-    # support both confidence and confidence_score for full API compatibility
-    confidence       = Column(Float, nullable=True)
+    # Mean top-class probability from the model, 0-1. Not calibrated, so read
+    # it as "how sure the model was", not as a measured accuracy.
     confidence_score = Column(Float, nullable=True)
 
-    damage_level = Column(Integer, nullable=False)  # 0=no_damage, 1=minor, 2=major, 3=destroyed
+    # Overall class for the assessment, see src/core/damage.py:
+    # 0=background, 1=intact, 2=damaged, 3=destroyed
+    damage_level = Column(Integer, nullable=False)
 
     # Store damage zones as GeoJSON string instead of PostGIS geometry
     damage_zones_geojson = Column(Text, nullable=True)
 
-    # Summary stats
+    # Share of all assessed pixels in each class (0-100)
     total_pixels_assessed = Column(Integer, nullable=True)
-    pct_no_damage         = Column(Float, nullable=True)
-    pct_minor             = Column(Float, nullable=True)
-    pct_major             = Column(Float, nullable=True)
+    pct_background        = Column(Float, nullable=True)
+    pct_intact            = Column(Float, nullable=True)
+    pct_damaged           = Column(Float, nullable=True)
     pct_destroyed         = Column(Float, nullable=True)
     affected_population_estimate = Column(Integer, nullable=True)
-
-    # Property to dynamically convert geometry if any client expects it
-    @property
-    def damage_zone(self):
-        return None
 
     event = relationship("DisasterEvent", back_populates="damage_assessments")
 
@@ -90,14 +87,13 @@ class ResourceDeployment(Base):
     resource_id        = Column(Integer, ForeignKey("resources.id"), nullable=False)
     event_id           = Column(Integer, ForeignKey("disaster_events.id"), nullable=False)
     
-    # Support both zone_id and target_zone_id for routing/deployments compatibility
+    # The damage assessment (zone) the resource is sent to
     zone_id            = Column(Integer, ForeignKey("damage_assessments.id"), nullable=True)
-    target_zone_id     = Column(Integer, ForeignKey("damage_assessments.id"), nullable=True)
 
     deployed_at        = Column(DateTime, default=datetime.utcnow)
     completed_at       = Column(DateTime, nullable=True)
     quantity_deployed  = Column(Integer)
-    status             = Column(String, default="en_route")  # en_route, arrived, completed
+    status             = Column(String, default="en_route")  # en_route, arrived, distributed, completed
     estimated_arrival  = Column(DateTime, nullable=True)
     route_geojson      = Column(Text, nullable=True)
 
