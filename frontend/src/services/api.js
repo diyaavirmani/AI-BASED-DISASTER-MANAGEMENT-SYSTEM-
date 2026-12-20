@@ -13,38 +13,36 @@ apiClient.interceptors.response.use(
   (response) => response.data,
   (error) => {
     if (error.response) {
-      const message = error.response.data?.detail || error.response.data || error.message;
+      const detail = error.response.data?.detail;
+      const message = typeof detail === 'string' ? detail : error.message;
       return Promise.reject(new Error(message));
     }
 
     if (error.request) {
-      return Promise.reject(new Error('Network error: no response from API')); 
+      return Promise.reject(new Error('Network error: no response from the API'));
     }
 
     return Promise.reject(error);
   }
 );
 
-export const fetchDisasters = async () => {
-  return apiClient.get('/api/disasters');
-};
+// { total, page, limit, events: [...] }
+export const fetchDisasters = async () => apiClient.get('/api/disasters', { params: { limit: 100 } });
 
-export const fetchDamageZones = async (eventId) => {
-  return apiClient.get(`/api/disasters/${eventId}/damage_zones`);
-};
+// GeoJSON FeatureCollection of damage polygons
+export const fetchDamageMap = async (eventId) => apiClient.get(`/api/disasters/${eventId}/damage-map`);
 
-export const fetchDisasterSummary = async (eventId) => {
-  return apiClient.get(`/api/disasters/${eventId}/summary`);
-};
+export const fetchDisasterSummary = async (eventId) => apiClient.get(`/api/disasters/${eventId}/summary`);
 
-export const fetchAlerts = async (eventId) => {
-  return apiClient.get(`/api/disasters/${eventId}/alerts`);
-};
+// [ { id, type, source, message, timestamp, severity, location } ]
+export const fetchAlerts = async (eventId) => apiClient.get(`/api/disasters/${eventId}/alerts`);
 
-export const fetchAllocationRecommendations = async (eventId) => {
-  return apiClient.get(`/api/resources/allocate/${eventId}`);
-};
+// { total, page, limit, resources: [...] }
+export const fetchResources = async (params = {}) => apiClient.get('/api/resources', { params });
 
-export const deployResources = async (deployment) => {
-  return apiClient.post('/api/resources/deploy', deployment);
-};
+// { event_id, recommendations: [...], warning? }
+export const fetchAllocationRecommendations = async (eventId) =>
+  apiClient.get(`/api/resources/allocate/${eventId}`);
+
+// { resource_id, zone_id, quantity_deployed, estimated_arrival_minutes? }
+export const deployResource = async (deployment) => apiClient.post('/api/resources/deploy', deployment);

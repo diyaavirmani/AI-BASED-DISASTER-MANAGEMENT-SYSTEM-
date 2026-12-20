@@ -1,23 +1,23 @@
-import { useState, useEffect, useRef } from 'react';
-import { API_BASE_URL } from '../config';
-import { useWebSocket } from '../services/websocket';
+import { useState, useEffect } from 'react';
+import { fetchAlerts } from '../services/api';
+import { REFRESH_MS } from '../config';
+import { parseApiTime } from '../utils/time';
 
-// Alert type configurations
+// Alert types sent by GET /api/disasters/{id}/alerts
 const ALERT_TYPES = {
-  satellite: { icon: '📡', color: 'var(--color-info)', label: 'Satellite' },
   crowdsource: { icon: '👥', color: 'var(--color-warning)', label: 'Crowdsource' },
-  gdacs: { icon: '⚠️', color: 'var(--color-error)', label: 'Official' },
-  resource: { icon: '🚁', color: 'var(--color-success)', label: 'Resource' }
+  official: { icon: '⚠️', color: 'var(--color-error)', label: 'Official' }
 };
 
-// Filter options
-const FILTERS = ['ALL', 'SATELLITE', 'CROWDSOURCE', 'OFFICIAL'];
+// Filter buttons and the alert type each one shows
+const FILTERS = { ALL: null, CROWDSOURCE: 'crowdsource', OFFICIAL: 'official' };
 
 // Format relative time
 const getRelativeTime = (timestamp) => {
-  const now = new Date();
-  const alertTime = new Date(timestamp);
-  const diffMs = now - alertTime;
+  if (!timestamp) {
+    return 'Unknown time';
+  }
+  const diffMs = new Date() - parseApiTime(timestamp);
   const diffMinutes = Math.floor(diffMs / (1000 * 60));
   const diffHours = Math.floor(diffMinutes / 60);
   const diffDays = Math.floor(diffHours / 24);
@@ -28,87 +28,64 @@ const getRelativeTime = (timestamp) => {
     return `${diffHours}h ago`;
   } else if (diffMinutes > 0) {
     return `${diffMinutes}m ago`;
-  } else {
-    return 'Just now';
+  }
+  return 'Just now';
+};
+
+// Get severity color
+const getSeverityColor = (severity) => {
+  switch (severity) {
+    case 'critical': return 'var(--color-error)';
+    case 'severe': return 'var(--color-major)';
+    case 'moderate': return 'var(--color-minor)';
+    default: return 'var(--color-text-secondary)';
   }
 };
 
 const AlertFeed = ({ selectedEvent }) => {
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
   const [activeFilter, setActiveFilter] = useState('ALL');
-  const [unreadCount, setUnreadCount] = useState(0);
-  const feedRef = useRef(null);
-  const hasScrolledToTop = useRef(false);
 
-  // WebSocket connection
-  const { latestMessage, connected } = useWebSocket(`${API_BASE_URL.replace('http', 'ws')}/ws/alerts`);
-
-  // Fetch initial alerts
+  // Fetch alerts, then refresh every REFRESH_MS (the API has no push channel)
   useEffect(() => {
+    setAlerts([]);
+    setError(null);
+    setLastUpdated(null);
     if (!selectedEvent) {
-      setAlerts([]);
-      return;
+      return undefined;
     }
 
-    const fetchAlerts = async () => {
+    let cancelled = false;
+    const load = async (showSpinner) => {
       try {
-        setLoading(true);
-        const response = await fetch(`${API_BASE_URL}/api/disasters/${selectedEvent.id}/alerts`);
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
+        if (showSpinner) setLoading(true);
+        const data = await fetchAlerts(selectedEvent.id);
+        if (!cancelled) {
+          setAlerts(data.slice(0, 100));
+          setError(null);
+          setLastUpdated(new Date());
         }
-        const data = await response.json();
-        setAlerts(data.slice(0, 100)); // Limit to 100 alerts
       } catch (err) {
         console.error('Failed to fetch alerts:', err);
-        setAlerts([]);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled && showSpinner) setLoading(false);
       }
     };
 
-    fetchAlerts();
+    load(true);
+    const timer = setInterval(() => load(false), REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [selectedEvent]);
 
-  // Handle WebSocket messages
-  useEffect(() => {
-    if (!latestMessage) {
-      return;
-    }
-
-    setAlerts(prev => {
-      const newAlerts = [latestMessage, ...prev].slice(0, 100);
-      setUnreadCount(prevCount => prevCount + 1);
-      return newAlerts;
-    });
-  }, [latestMessage]);
-
-  // Handle scroll to clear unread counter
-  const handleScroll = () => {
-    if (feedRef.current && feedRef.current.scrollTop === 0 && !hasScrolledToTop.current) {
-      setUnreadCount(0);
-      hasScrolledToTop.current = true;
-    } else if (feedRef.current && feedRef.current.scrollTop > 0) {
-      hasScrolledToTop.current = false;
-    }
-  };
-
-  // Filter alerts based on active filter
-  const filteredAlerts = alerts.filter(alert => {
-    if (activeFilter === 'ALL') return true;
-    return alert.type === activeFilter.toLowerCase();
-  });
-
-  // Get severity color
-  const getSeverityColor = (severity) => {
-    switch (severity) {
-      case 'critical': return 'var(--color-error)';
-      case 'major': return 'var(--color-major)';
-      case 'minor': return 'var(--color-minor)';
-      default: return 'var(--color-text-secondary)';
-    }
-  };
+  const wantedType = FILTERS[activeFilter];
+  const filteredAlerts = wantedType ? alerts.filter(alert => alert.type === wantedType) : alerts;
 
   if (!selectedEvent) {
     return (
@@ -133,26 +110,16 @@ const AlertFeed = ({ selectedEvent }) => {
         alignItems: 'center',
         marginBottom: 'var(--spacing-md)'
       }}>
-        <h4 style={{ margin: 0 }}>
-          Alert Feed
-          {unreadCount > 0 && (
-            <span style={{
-              backgroundColor: 'var(--color-error)',
-              color: 'white',
-              borderRadius: '50%',
-              padding: '2px 6px',
-              fontSize: 'var(--font-size-xs)',
-              marginLeft: 'var(--spacing-sm)'
-            }}>
-              {unreadCount}
-            </span>
-          )}
-        </h4>
+        <h4 style={{ margin: 0 }}>Alert Feed</h4>
         <div style={{
           fontSize: 'var(--font-size-xs)',
-          color: connected ? 'var(--color-success)' : 'var(--color-error)'
+          color: error ? 'var(--color-error)' : 'var(--color-text-secondary)'
         }}>
-          {connected ? '● Live' : '● Offline'}
+          {error
+            ? 'Could not refresh'
+            : lastUpdated
+              ? `Updated ${lastUpdated.toLocaleTimeString()} · refreshes every ${REFRESH_MS / 1000}s`
+              : ''}
         </div>
       </div>
 
@@ -163,7 +130,7 @@ const AlertFeed = ({ selectedEvent }) => {
         marginBottom: 'var(--spacing-md)',
         flexWrap: 'wrap'
       }}>
-        {FILTERS.map(filter => (
+        {Object.keys(FILTERS).map(filter => (
           <button
             key={filter}
             className={`btn ${activeFilter === filter ? 'btn-primary' : 'btn-secondary'}`}
@@ -181,8 +148,6 @@ const AlertFeed = ({ selectedEvent }) => {
 
       {/* Alert feed */}
       <div
-        ref={feedRef}
-        onScroll={handleScroll}
         style={{
           maxHeight: '400px',
           overflowY: 'auto',
@@ -205,7 +170,8 @@ const AlertFeed = ({ selectedEvent }) => {
             padding: 'var(--spacing-xl)',
             color: 'var(--color-text-secondary)'
           }}>
-            No alerts found
+            No reports stored for this event yet. The social-media layer is not
+            connected (roadmap phase 3).
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-sm)' }}>
@@ -228,7 +194,7 @@ const AlertFeed = ({ selectedEvent }) => {
                 </span>
 
                 <div style={{ flex: 1 }}>
-                  {/* Header with timestamp and type */}
+                  {/* Header with timestamp and source */}
                   <div style={{
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -248,7 +214,7 @@ const AlertFeed = ({ selectedEvent }) => {
                       padding: '2px 6px',
                       borderRadius: 'var(--radius-sm)'
                     }}>
-                      {ALERT_TYPES[alert.type]?.label || alert.type}
+                      {alert.source || ALERT_TYPES[alert.type]?.label || alert.type}
                     </span>
                   </div>
 

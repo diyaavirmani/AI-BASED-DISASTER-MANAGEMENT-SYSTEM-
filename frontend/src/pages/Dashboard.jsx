@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useDisasterStore } from '../store/useDisasterStore';
-import { API_BASE_URL } from '../config';
+import { fetchDisasters } from '../services/api';
 import DisasterMap from '../components/DisasterMap';
 import MetricsPanel from '../components/MetricsPanel';
 import AlertFeed from '../components/AlertFeed';
@@ -14,27 +14,23 @@ const Dashboard = () => {
 
   const { setActiveEvent } = useDisasterStore();
 
-  // Fetch active disasters on component mount
-  useEffect(() => {
-    fetchDisasters();
-  }, []);
+  const handleEventSelect = useCallback((event) => {
+    setSelectedEvent(event);
+    setActiveEvent(event.id, event);
+  }, [setActiveEvent]);
 
-  const fetchDisasters = async () => {
+  const loadDisasters = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
 
-      const response = await fetch(`${API_BASE_URL}/api/disasters`);
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
+      const data = await fetchDisasters();
+      const events = data.events || [];
+      setDisasters(events);
 
-      const data = await response.json();
-      setDisasters(data);
-
-      // Auto-select first disaster if available
-      if (data.length > 0) {
-        handleEventSelect(data[0]);
+      // Auto-select the newest event
+      if (events.length > 0) {
+        handleEventSelect(events[0]);
       }
     } catch (err) {
       setError(err.message);
@@ -42,16 +38,11 @@ const Dashboard = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [handleEventSelect]);
 
-  const handleEventSelect = (event) => {
-    setSelectedEvent(event);
-    setActiveEvent(event.id, event);
-  };
-
-  const retryFetch = () => {
-    fetchDisasters();
-  };
+  useEffect(() => {
+    loadDisasters();
+  }, [loadDisasters]);
 
   if (loading) {
     return (
@@ -59,7 +50,7 @@ const Dashboard = () => {
         display: 'flex',
         justifyContent: 'center',
         alignItems: 'center',
-        height: '100vh',
+        height: '100%',
         flexDirection: 'column',
         gap: 'var(--spacing-md)'
       }}>
@@ -89,7 +80,7 @@ const Dashboard = () => {
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        height: '100vh',
+        height: '100%',
         padding: 'var(--spacing-xl)',
         textAlign: 'center'
       }}>
@@ -103,8 +94,9 @@ const Dashboard = () => {
         }}>
           <h3 style={{ marginBottom: 'var(--spacing-md)' }}>Failed to Load Data</h3>
           <p>{error}</p>
+          <p style={{ marginTop: 'var(--spacing-sm)' }}>Is the API running? Start it with <code>make run</code>.</p>
         </div>
-        <button className="btn btn-primary" onClick={retryFetch}>
+        <button className="btn btn-primary" onClick={loadDisasters}>
           Try Again
         </button>
       </div>
@@ -114,48 +106,54 @@ const Dashboard = () => {
   return (
     <div style={{
       padding: 'var(--spacing-lg)',
-      height: '100vh',
+      height: '100%',
       display: 'grid',
-      gridTemplateColumns: '70% 30%',
-      gridTemplateAreas: '"map panels"',
+      gridTemplateColumns: 'minmax(0, 7fr) minmax(320px, 3fr)',
+      gridTemplateRows: 'auto minmax(0, 1fr)',
+      gridTemplateAreas: '"header header" "map panels"',
       gap: 'var(--spacing-lg)',
       overflow: 'hidden'
     }}>
       {/* Header with disaster selector */}
       <div style={{
-        gridColumn: '1 / -1',
-        marginBottom: 'var(--spacing-lg)',
+        gridArea: 'header',
         display: 'flex',
         alignItems: 'center',
-        gap: 'var(--spacing-md)'
+        gap: 'var(--spacing-md)',
+        flexWrap: 'wrap'
       }}>
         <h1 style={{ margin: 0 }}>Disaster Management Dashboard</h1>
-        <select
-          value={selectedEvent?.id || ''}
-          onChange={(e) => {
-            const event = disasters.find(d => d.id === parseInt(e.target.value));
-            if (event) handleEventSelect(event);
-          }}
-          style={{
-            padding: 'var(--spacing-sm) var(--spacing-md)',
-            borderRadius: 'var(--radius-md)',
-            border: '1px solid var(--color-border)',
-            backgroundColor: 'var(--color-surface)',
-            color: 'var(--color-text)',
-            minWidth: '200px'
-          }}
-        >
-          <option value="">Select a disaster event...</option>
-          {disasters.map(disaster => (
-            <option key={disaster.id} value={disaster.id}>
-              {disaster.name} - {disaster.location}
-            </option>
-          ))}
-        </select>
+        {disasters.length === 0 ? (
+          <span style={{ color: 'var(--color-text-secondary)' }}>
+            No disaster events yet. Create one with POST /api/disasters (see the README).
+          </span>
+        ) : (
+          <select
+            value={selectedEvent?.id || ''}
+            onChange={(e) => {
+              const event = disasters.find(d => d.id === parseInt(e.target.value, 10));
+              if (event) handleEventSelect(event);
+            }}
+            style={{
+              padding: 'var(--spacing-sm) var(--spacing-md)',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--color-border)',
+              backgroundColor: 'var(--color-surface)',
+              color: 'var(--color-text)',
+              minWidth: '200px'
+            }}
+          >
+            {disasters.map(disaster => (
+              <option key={disaster.id} value={disaster.id}>
+                {disaster.name} ({disaster.event_type}, {disaster.status})
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Main map area */}
-      <div style={{ gridArea: 'map', overflow: 'hidden' }}>
+      <div style={{ gridArea: 'map', overflow: 'hidden', minHeight: 0 }}>
         <DisasterMap activeEventId={selectedEvent?.id} />
       </div>
 
@@ -165,7 +163,8 @@ const Dashboard = () => {
         display: 'flex',
         flexDirection: 'column',
         gap: 'var(--spacing-md)',
-        overflow: 'auto'
+        overflow: 'auto',
+        minHeight: 0
       }}>
         <MetricsPanel selectedEvent={selectedEvent} />
         <AlertFeed selectedEvent={selectedEvent} />

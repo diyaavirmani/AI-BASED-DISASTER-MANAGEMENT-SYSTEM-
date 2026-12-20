@@ -1,101 +1,94 @@
-import { useEffect, useState } from 'react';
-import { useDisasterStore } from '../store/useDisasterStore';
-import { fetchAllocationRecommendations, deployResources } from '../services/api';
-
-const RESOURCE_AVAILABILITY = {
-  medicalTeams: 5,
-  foodRations: 200
-};
-
-const DAMAGE_LEVEL_BADGE = {
-  destroyed: 'var(--color-destroyed)',
-  major: 'var(--color-major)',
-  minor: 'var(--color-minor)',
-  'no-damage': 'var(--color-no-damage)'
-};
+import { useCallback, useEffect, useState } from 'react';
+import { deployResource, fetchAllocationRecommendations, fetchResources } from '../services/api';
+import { DAMAGE_COLORS } from '../config';
 
 const formatPercent = (value) => `${Math.round((value || 0) * 100)}%`;
 
+const describeResource = (r) => {
+  let text = `${r.quantity} × ${r.type.replace(/_/g, ' ')}`;
+  if (r.distance_km != null) {
+    text += ` (${r.distance_km} km, about ${r.eta_minutes} min)`;
+  }
+  return text;
+};
+
+// Total available units per resource type
+const totalsByType = (resources) => resources.reduce((totals, r) => {
+  totals[r.resource_type] = (totals[r.resource_type] || 0) + r.quantity;
+  return totals;
+}, {});
+
 const ResourcePanel = ({ selectedEvent }) => {
   const [recommendations, setRecommendations] = useState([]);
+  const [warning, setWarning] = useState(null);
+  const [available, setAvailable] = useState({});
   const [deploying, setDeploying] = useState(false);
   const [confirmModal, setConfirmModal] = useState(null);
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const { addDeploymentRoute } = useDisasterStore();
-
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!selectedEvent) {
       setRecommendations([]);
+      setWarning(null);
       return;
     }
-
-    const loadRecommendations = async () => {
-      try {
-        setLoading(true);
-        const data = await fetchAllocationRecommendations(selectedEvent.id);
-        const sorted = Array.isArray(data)
-          ? data.sort((a, b) => (b.priority || b.priority_score || 0) - (a.priority || a.priority_score || 0))
-          : [];
-        setRecommendations(sorted.map((item, index) => ({ ...item, rank: index + 1, deployed: false })));
-      } catch (err) {
-        console.error('Failed to load resource recommendations:', err);
-        setRecommendations([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadRecommendations();
+    try {
+      setLoading(true);
+      const [allocation, resources] = await Promise.all([
+        fetchAllocationRecommendations(selectedEvent.id),
+        fetchResources({ status: 'available', limit: 100 })
+      ]);
+      const sorted = [...(allocation.recommendations || [])]
+        .sort((a, b) => b.priority_score - a.priority_score);
+      setRecommendations(sorted.map((item, index) => ({ ...item, rank: index + 1 })));
+      setWarning(allocation.warning || null);
+      setAvailable(totalsByType(resources.resources || []));
+    } catch (err) {
+      console.error('Failed to load resource recommendations:', err);
+      setRecommendations([]);
+      setWarning(`Could not load recommendations: ${err.message}`);
+    } finally {
+      setLoading(false);
+    }
   }, [selectedEvent]);
 
-  const handleDeployClick = (recommendation) => {
-    setConfirmModal(recommendation);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const showToast = (message) => {
+    setToast(message);
+    window.setTimeout(() => setToast(null), 4000);
   };
 
+  // One deployment per recommended resource
   const handleConfirmDeployment = async () => {
-    if (!confirmModal || !selectedEvent) {
+    const recommendation = confirmModal;
+    setConfirmModal(null);
+    if (!recommendation) {
       return;
     }
 
-    const deploymentPayload = {
-      event_id: selectedEvent.id,
-      zone_id: confirmModal.zone_id,
-      recommended_resources: confirmModal.recommended_resources,
-      priority: confirmModal.priority || confirmModal.priority_score,
-      estimated_arrival_minutes: confirmModal.estimated_arrival_minutes || 30
-    };
-
-    const previousRecommendations = [...recommendations];
-    setRecommendations((current) =>
-      current.map((item) =>
-        item.zone_id === confirmModal.zone_id ? { ...item, deployed: true } : item
-      )
-    );
     setDeploying(true);
-    setConfirmModal(null);
-
+    let sent = 0;
     try {
-      const result = await deployResources(deploymentPayload);
-      addDeploymentRoute({
-        eventId: selectedEvent.id,
-        route: {
-          zone_id: confirmModal.zone_id,
-          deployed_at: new Date().toISOString(),
-          resources: confirmModal.recommended_resources,
-          status: 'deployed',
-          apiResponse: result
-        }
-      });
-      setToast('Deployment confirmed successfully.');
+      for (const r of recommendation.recommended_resources) {
+        await deployResource({
+          resource_id: r.resource_id,
+          zone_id: recommendation.zone_id,
+          quantity_deployed: r.quantity,
+          estimated_arrival_minutes: r.eta_minutes ?? undefined
+        });
+        sent += 1;
+      }
+      showToast(`Deployment to zone ${recommendation.zone_id} recorded.`);
     } catch (err) {
       console.error('Deployment failed:', err);
-      setRecommendations(previousRecommendations);
-      setToast('Deployment failed. Please try again.');
+      showToast(`Deployment stopped after ${sent} of ${recommendation.recommended_resources.length}: ${err.message}`);
     } finally {
       setDeploying(false);
-      window.setTimeout(() => setToast(null), 4000);
+      load();
     }
   };
 
@@ -110,25 +103,27 @@ const ResourcePanel = ({ selectedEvent }) => {
     );
   }
 
+  const availableTypes = Object.entries(available);
+
   return (
     <div className="card" style={{ position: 'relative' }}>
       <h4>Resource Allocation</h4>
 
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: '1fr 1fr',
-        gap: 'var(--spacing-md)',
-        marginBottom: 'var(--spacing-lg)',
-        padding: 'var(--spacing-sm) 0'
-      }}>
-        <div>
-          <div style={{ color: 'var(--color-text-secondary)', marginBottom: '0.25rem' }}>Medical Teams Available</div>
-          <div style={{ fontSize: '1.25rem', fontWeight: '700' }}>{RESOURCE_AVAILABILITY.medicalTeams}</div>
-        </div>
-        <div>
-          <div style={{ color: 'var(--color-text-secondary)', marginBottom: '0.25rem' }}>Food Rations Available</div>
-          <div style={{ fontSize: '1.25rem', fontWeight: '700' }}>{RESOURCE_AVAILABILITY.foodRations}</div>
-        </div>
+      <div style={{ marginBottom: 'var(--spacing-lg)', padding: 'var(--spacing-sm) 0' }}>
+        <div style={{ color: 'var(--color-text-secondary)', marginBottom: '0.25rem' }}>Available now</div>
+        {availableTypes.length === 0 ? (
+          <div>No resources recorded. Add them with POST /api/resources.</div>
+        ) : (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--spacing-sm)' }}>
+            {availableTypes.map(([type, quantity]) => (
+              <span key={type} style={{
+                border: '1px solid var(--color-border)', borderRadius: '999px', padding: '2px 10px'
+              }}>
+                {quantity} {type.replace(/_/g, ' ')}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -137,13 +132,12 @@ const ResourcePanel = ({ selectedEvent }) => {
         </div>
       ) : recommendations.length === 0 ? (
         <div style={{ color: 'var(--color-text-secondary)', textAlign: 'center', padding: 'var(--spacing-xl)' }}>
-          No allocation recommendations available for this event.
+          {warning || 'No allocation recommendations for this event.'}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-md)' }}>
           {recommendations.map((recommendation) => {
-            const priority = recommendation.priority ?? recommendation.priority_score ?? 0;
-            const badgeColor = DAMAGE_LEVEL_BADGE[recommendation.damage_level] || 'var(--color-text-secondary)';
+            const badgeColor = DAMAGE_COLORS[recommendation.zone_damage_level] || 'var(--color-text-secondary)';
 
             return (
               <div
@@ -154,16 +148,15 @@ const ResourcePanel = ({ selectedEvent }) => {
                   gap: 'var(--spacing-md)',
                   padding: 'var(--spacing-md)',
                   borderRadius: 'var(--radius-md)',
-                  backgroundColor: recommendation.deployed ? 'rgba(148, 163, 184, 0.15)' : 'var(--color-surface-hover)',
-                  border: '1px solid var(--color-border)',
-                  opacity: recommendation.deployed ? 0.7 : 1
+                  backgroundColor: 'var(--color-surface-hover)',
+                  border: '1px solid var(--color-border)'
                 }}
               >
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-sm)', marginBottom: '0.5rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-sm)', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: '700' }}>#{recommendation.rank}</span>
                     <span style={{ color: badgeColor, fontWeight: '700' }}>
-                      Zone {recommendation.zone_id}
+                      Zone {recommendation.zone_id} ({recommendation.zone_damage_level})
                     </span>
                     <span style={{
                       backgroundColor: badgeColor,
@@ -172,7 +165,7 @@ const ResourcePanel = ({ selectedEvent }) => {
                       borderRadius: '999px',
                       fontSize: '0.75rem'
                     }}>
-                      {formatPercent(priority)} priority
+                      {formatPercent(recommendation.priority_score)} priority
                     </span>
                   </div>
 
@@ -180,30 +173,29 @@ const ResourcePanel = ({ selectedEvent }) => {
                     Recommended resources:
                   </div>
                   <ul style={{ margin: 0, paddingLeft: '1.25rem', color: 'var(--color-text)', fontSize: '0.95rem' }}>
-                    {(recommendation.recommended_resources || []).map((resource, idx) => (
-                      <li key={idx}>{resource}</li>
+                    {recommendation.recommended_resources.map((resource) => (
+                      <li key={resource.resource_id}>{describeResource(resource)}</li>
                     ))}
                   </ul>
 
-                  <div style={{ marginTop: '0.75rem', display: 'flex', gap: 'var(--spacing-md)', color: 'var(--color-text-secondary)', fontSize: '0.85rem' }}>
-                    <span>ETA: {recommendation.estimated_arrival_minutes ?? 30} min</span>
-                    {recommendation.rationale && <span>{recommendation.rationale}</span>}
+                  <div style={{ marginTop: '0.75rem', color: 'var(--color-text-secondary)', fontSize: '0.85rem' }}>
+                    <div>
+                      ETA: {recommendation.estimated_arrival_minutes != null
+                        ? `about ${recommendation.estimated_arrival_minutes} min (straight line, not road route)`
+                        : 'unknown (locations missing)'}
+                    </div>
+                    {recommendation.rationale && <div>{recommendation.rationale}</div>}
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
                   <button
                     className="btn"
-                    style={{
-                      minWidth: '120px',
-                      backgroundColor: recommendation.deployed ? 'var(--color-border)' : 'var(--color-info)',
-                      color: recommendation.deployed ? 'var(--color-text)' : 'white',
-                      cursor: recommendation.deployed ? 'default' : 'pointer'
-                    }}
-                    disabled={recommendation.deployed || deploying}
-                    onClick={() => handleDeployClick(recommendation)}
+                    style={{ minWidth: '120px', backgroundColor: 'var(--color-info)', color: 'white' }}
+                    disabled={deploying}
+                    onClick={() => setConfirmModal(recommendation)}
                   >
-                    {recommendation.deployed ? 'Deployed' : 'Deploy'}
+                    Deploy
                   </button>
                 </div>
               </div>
@@ -237,7 +229,8 @@ const ResourcePanel = ({ selectedEvent }) => {
           }}>
             <h4 style={{ marginTop: 0 }}>Confirm Deployment</h4>
             <p style={{ color: 'var(--color-text-secondary)' }}>
-              Deploy <strong>{confirmModal.recommended_resources?.join(', ') || 'resources'}</strong> to zone <strong>{confirmModal.zone_id}</strong> with priority <strong>{formatPercent(confirmModal.priority || confirmModal.priority_score)}</strong>?
+              Send <strong>{confirmModal.recommended_resources.map(describeResource).join(', ')}</strong> to
+              zone <strong>{confirmModal.zone_id}</strong>?
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--spacing-sm)', marginTop: 'var(--spacing-lg)' }}>
               <button className="btn btn-secondary" onClick={() => setConfirmModal(null)}>

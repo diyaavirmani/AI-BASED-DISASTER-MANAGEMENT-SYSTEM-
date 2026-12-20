@@ -1,20 +1,15 @@
 import { useState, useEffect } from 'react';
-import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recharts';
-import { API_BASE_URL } from '../config';
-
-// Damage level colors matching the design system
-const DAMAGE_COLORS = {
-  'no-damage': 'var(--color-no-damage)',
-  'minor': 'var(--color-minor)',
-  'major': 'var(--color-major)',
-  'destroyed': 'var(--color-destroyed)'
-};
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
+import { fetchDisasterSummary } from '../services/api';
+import { DAMAGE_COLORS, REFRESH_MS } from '../config';
+import { parseApiTime } from '../utils/time';
 
 // Disaster type icons
 const DISASTER_ICONS = {
   earthquake: '🌍',
   flood: '🌊',
   fire: '🔥',
+  wildfire: '🔥',
   cyclone: '🌀',
   hurricane: '🌀',
   tornado: '🌪️',
@@ -36,9 +31,10 @@ const formatNumber = (num) => {
 
 // Calculate time since disaster
 const getTimeSinceDisaster = (startTime) => {
-  const now = new Date();
-  const disasterTime = new Date(startTime);
-  const diffMs = now - disasterTime;
+  if (!startTime) {
+    return 'Start time unknown';
+  }
+  const diffMs = new Date() - parseApiTime(startTime);
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
   const diffDays = Math.floor(diffHours / 24);
 
@@ -46,11 +42,21 @@ const getTimeSinceDisaster = (startTime) => {
     return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
   } else if (diffHours > 0) {
     return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-  } else {
-    const diffMinutes = Math.floor(diffMs / (1000 * 60));
-    return `${diffMinutes} minute${diffMinutes > 1 ? 's' : ''} ago`;
   }
+  const diffMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
+  return `${diffMinutes} minute${diffMinutes === 1 ? '' : 's'} ago`;
 };
+
+const Metric = ({ label, value }) => (
+  <div>
+    <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
+      {label}
+    </div>
+    <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 'bold' }}>
+      {value}
+    </div>
+  </div>
+);
 
 const MetricsPanel = ({ selectedEvent }) => {
   const [summary, setSummary] = useState(null);
@@ -59,43 +65,45 @@ const MetricsPanel = ({ selectedEvent }) => {
 
   // Update time since disaster every minute
   useEffect(() => {
-    if (!selectedEvent) return;
+    if (!selectedEvent) return undefined;
 
     const updateTime = () => {
       setTimeSince(getTimeSinceDisaster(selectedEvent.start_time));
     };
 
     updateTime();
-    const interval = setInterval(updateTime, 60000); // Update every minute
+    const interval = setInterval(updateTime, 60000);
 
     return () => clearInterval(interval);
   }, [selectedEvent]);
 
-  // Fetch summary data when selectedEvent changes
+  // Fetch the summary, then refresh it every REFRESH_MS
   useEffect(() => {
+    setSummary(null);
     if (!selectedEvent) {
-      setSummary(null);
-      return;
+      return undefined;
     }
 
-    const fetchSummary = async () => {
+    let cancelled = false;
+    const load = async (showSpinner) => {
       try {
-        setLoading(true);
-        const response = await fetch(`${API_BASE_URL}/api/disasters/${selectedEvent.id}/summary`);
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
-        setSummary(data);
+        if (showSpinner) setLoading(true);
+        const data = await fetchDisasterSummary(selectedEvent.id);
+        if (!cancelled) setSummary(data);
       } catch (err) {
         console.error('Failed to fetch disaster summary:', err);
-        setSummary(null);
+        if (!cancelled) setSummary(null);
       } finally {
-        setLoading(false);
+        if (!cancelled && showSpinner) setLoading(false);
       }
     };
 
-    fetchSummary();
+    load(true);
+    const timer = setInterval(() => load(false), REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [selectedEvent]);
 
   if (!selectedEvent) {
@@ -113,13 +121,17 @@ const MetricsPanel = ({ selectedEvent }) => {
     );
   }
 
-  // Prepare chart data
-  const chartData = summary ? [
-    { name: 'No Damage', value: summary.zone_counts?.['no-damage'] || 0, color: DAMAGE_COLORS['no-damage'] },
-    { name: 'Minor', value: summary.zone_counts?.minor || 0, color: DAMAGE_COLORS.minor },
-    { name: 'Major', value: summary.zone_counts?.major || 0, color: DAMAGE_COLORS.major },
-    { name: 'Destroyed', value: summary.zone_counts?.destroyed || 0, color: DAMAGE_COLORS.destroyed }
-  ].filter(item => item.value > 0) : [];
+  // Share of building pixels in each class, from the latest assessment
+  const shares = summary?.building_damage_pct;
+  const chartData = shares
+    ? Object.entries(DAMAGE_COLORS)
+        .map(([label, color]) => ({
+          name: label.charAt(0).toUpperCase() + label.slice(1),
+          value: Math.round((shares[label] || 0) * 10) / 10,
+          color
+        }))
+        .filter(item => item.value > 0)
+    : [];
 
   return (
     <div className="card">
@@ -141,7 +153,7 @@ const MetricsPanel = ({ selectedEvent }) => {
             borderBottom: '1px solid var(--color-border)'
           }}>
             <span style={{ fontSize: '2rem' }}>
-              {DISASTER_ICONS[selectedEvent.disaster_type] || '⚠️'}
+              {DISASTER_ICONS[selectedEvent.event_type?.toLowerCase()] || '⚠️'}
             </span>
             <div>
               <h3 style={{ margin: 0, fontSize: 'var(--font-size-lg)' }}>
@@ -160,44 +172,42 @@ const MetricsPanel = ({ selectedEvent }) => {
           {/* Key metrics */}
           <div style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
             gap: 'var(--spacing-md)',
             marginBottom: 'var(--spacing-lg)'
           }}>
-            <div>
-              <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
-                Affected Area
-              </div>
-              <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 'bold' }}>
-                {formatNumber(summary.affected_area_km2 || 0)} km²
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
-                Population Affected
-              </div>
-              <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 'bold' }}>
-                {formatNumber(summary.affected_population || 0)}
-              </div>
-            </div>
-
-            {selectedEvent.magnitude && (
-              <div>
-                <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
-                  Magnitude
-                </div>
-                <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 'bold' }}>
-                  {selectedEvent.magnitude}
-                </div>
-              </div>
+            <Metric label="Assessments" value={summary.assessments} />
+            <Metric
+              label="Overall damage"
+              value={summary.overall_damage_level || 'Not assessed'}
+            />
+            <Metric
+              label="Model confidence"
+              value={summary.model_confidence != null
+                ? `${Math.round(summary.model_confidence * 100)}%`
+                : 'n/a'}
+            />
+            <Metric
+              label="Population affected"
+              value={summary.affected_population != null
+                ? formatNumber(summary.affected_population)
+                : 'Not available'}
+            />
+            <Metric
+              label="Affected area"
+              value={summary.affected_area_km2 != null
+                ? `${formatNumber(summary.affected_area_km2)} km²`
+                : 'Not available'}
+            />
+            {selectedEvent.magnitude != null && (
+              <Metric label="Magnitude" value={selectedEvent.magnitude} />
             )}
           </div>
 
-          {/* Damage zones chart */}
-          {chartData.length > 0 && (
+          {/* Building damage chart */}
+          {chartData.length > 0 ? (
             <div>
-              <h5 style={{ marginBottom: 'var(--spacing-md)' }}>Damage Zone Breakdown</h5>
+              <h5 style={{ marginBottom: 'var(--spacing-md)' }}>Buildings by damage class (latest assessment)</h5>
               <ResponsiveContainer width="100%" height={200}>
                 <PieChart>
                   <Pie
@@ -206,16 +216,24 @@ const MetricsPanel = ({ selectedEvent }) => {
                     cy="50%"
                     outerRadius={60}
                     dataKey="value"
-                    label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                    isAnimationActive={false}
+                    label={({ name, value }) => `${name} ${value}%`}
                   >
-                    {chartData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    {chartData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
                     ))}
                   </Pie>
-                  <Tooltip formatter={(value) => [value, 'Zones']} />
+                  <Tooltip formatter={(value) => [`${value}%`, 'of buildings']} />
                 </PieChart>
               </ResponsiveContainer>
+              <p style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-secondary)' }}>
+                Model confidence is the average top-class probability; it is not calibrated.
+              </p>
             </div>
+          ) : (
+            <p style={{ color: 'var(--color-text-secondary)' }}>
+              No damage assessment for this event yet.
+            </p>
           )}
         </div>
       ) : (

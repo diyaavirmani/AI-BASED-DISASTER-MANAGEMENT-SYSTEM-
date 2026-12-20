@@ -152,3 +152,59 @@ body {
 .btn-secondary:hover {
   background-color: #475569;
 }
+/* App layout: header on top, page fills the rest of the window */
+.app-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-sm) var(--spacing-lg);
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.brand {
+  font-weight: 700;
+}
+
+.app-nav {
+  display: flex;
+  gap: var(--spacing-sm);
+}
+
+.nav-link {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-md);
+}
+
+.nav-link:hover,
+.nav-link.active {
+  color: var(--color-text);
+  background-color: var(--color-surface-hover);
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.page-fallback,
+.reports-page {
+  padding: var(--spacing-xl);
+}
+
+.page-heading {
+  margin-bottom: var(--spacing-lg);
+}
+
+.reports-placeholder {
+  color: var(--color-text-secondary);
+}
