@@ -8,7 +8,6 @@ for disaster-affected geographic regions.
 import os
 from sentinelhub.geo_utils import bbox_to_dimensions
 import yaml  # Used to read and parse YAML configuration files
-from sentinelsat import SentinelAPI, read_geojson, geojson_to_wkt
 import pathlib
 import datetime
 import dotenv
