@@ -1,10 +1,12 @@
 # Slop code: what it is here, and how to sort it
 
-"Slop" is code or text that looks like work but does nothing, or claims more than it does. It was often written by an AI assistant and never run. It makes the project harder to trust and hides real bugs. One broken slop file is enough to stop the server: `src/models/__init__.py` imports every model module, so a syntax error in any of them crashes the API on start.
+"Slop" is code or text that looks like work but does nothing, or claims more than it does. It was often written by an AI assistant and never run. It makes the project harder to trust and hides real bugs. One broken slop file can stop the server: `src/models/__init__.py` used to import every model module, so a syntax error in any of them crashed the API on start. Package `__init__.py` files now import nothing; keep it that way.
 
 Run `python3 .claude/skills/disasterai-audit/scripts/slop_scan.py` first, then read each hit.
 
 ## Kinds of slop to look for
+
+The examples are from commit `31efce1`. Most were removed in the December 2026 clean-up (branch `chore/repo-cleanup`); they show the patterns to watch for.
 
 | Kind | How to spot it | Example seen here |
 |---|---|---|

@@ -29,7 +29,7 @@ Roadmap phases mentioned below: 0 make it run, 1 damage model, 2 benchmark, 3 so
 
 ## 4. Server-side request forgery (SSRF)
 **What it is:** the server can be made to fetch a URL or open a path the attacker chooses (internal services, cloud metadata, local files).
-**Where here:** `/api/predict` (`optical_path`, `sar_path`, `tile_paths`), `rasterio.open` (GDAL opens URLs and `/vsicurl/` paths), `social_image_analyzer.download_image`, `crowdsource_fetcher`, later bot media downloads.
+**Where here:** `/api/predict` (`optical_path`, `sar_path` in `PredictRequest`, `src/api/schemas.py`), `rasterio.open` (GDAL opens URLs and `/vsicurl/` paths), `social_image_analyzer.download_image`, `crowdsource_fetcher`, later bot media downloads.
 **Search:** `rg -n "rasterio.open|requests\.(get|post)|urlopen|httpx|Image.open|open\(" src`
 **Fine when:** the API accepts only IDs or uploaded files, paths are resolved inside one data folder, and outbound fetches use an allow-list of hosts, block private IP ranges, set timeouts and cap size.
 **Fix:** replace path fields with `event_id`; `Path(p).resolve().is_relative_to(DATA_DIR)`; reject `://` and `/vsi`; allow-list media hosts.
@@ -99,7 +99,7 @@ Roadmap phases mentioned below: 0 make it run, 1 damage model, 2 benchmark, 3 so
 
 ## 14. No input validation
 **What it is:** the API accepts any value, of any size, in any field.
-**Where here:** `src/api/schemas.py`, query parameters such as `new_status`, `predict.py` request model.
+**Where here:** `src/api/schemas.py`, query parameters such as `new_status`, `PredictRequest` in `src/api/schemas.py`.
 **Search:** `rg -n "str = Field|: str = Query|: str$|List\[str\]" src/api`
 **Fine when:** types and statuses are `Enum` or `Literal`, strings have `max_length`, numbers have ranges, and lists have a maximum length.
 **Fix:** tighten the Pydantic models; share the damage-class `Enum` from `src/core/`.
@@ -137,7 +137,7 @@ Roadmap phases mentioned below: 0 make it run, 1 damage model, 2 benchmark, 3 so
 ## Also check (not in the 18, but found here before)
 
 - **Error messages leaking internals:** `rg -n "str\(e\)|detail=f\".*\{e" src/api`.
-- **Container runs as root:** no `USER` line in `Dockerfile` or `docker/Dockerfile`.
+- **Container runs as root:** no `USER` line in `Dockerfile`.
 - **Development settings in Docker:** `--reload` in `docker-compose.yml`; ports published on all interfaces.
 - **Unpinned dependencies:** `requirements.txt` without versions hides known vulnerabilities; run `pip-audit` once versions are pinned.
 - **Guessable IDs and unbounded memory:** task IDs built from event ID and time; the in-memory `TASK_STATUS` dict never shrinks.

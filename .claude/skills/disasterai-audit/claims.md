@@ -1,21 +1,24 @@
 # README claims to verify
 
-For each claim, find the code that does it, and mark it **True**, **Partly** or **False** with `file:line` evidence. Line numbers refer to `README.md` at commit `31efce1`; re-find them if the README has changed. When a claim is False, the fix is either to build it or to change the README so it says what the code does.
+The README's "What works today" table is the main list of claims. For each
+row, check that the status is still accurate: not more optimistic than the
+code, and not stale after a fix. Mark each **True**, **Partly** or **False**
+with `file:line` evidence. When a claim is False, either fix the code or
+change the README so it says what the code does.
 
-| # | README says (line) | How to verify |
+| # | README says | How to verify |
 |---|---|---|
-| 1 | LSTM produces a risk heatmap so authorities can pre-position resources (8, 80, 91) | Does the app call a trained LSTM with real features? Check `zone_predictor.py` for random inputs and the model card's AUC. |
-| 2 | Real satellite images are fetched from Planet Insights and Google Earth Engine and made into a 9-channel input (10, 67) | Do the fetchers run from the app? Do saved GeoTIFFs have a CRS and transform? Are the 9 channels real bands? |
-| 3 | Crowdsourced posts are filtered by NLP and CLIP into verified severity signals (68, 94) | Is `nlp_filter` implemented? Is anything "verified"? Is the social layer called by the app? |
-| 4 | U-Net (ResNet-50) and HRNet (W32) both do per-pixel damage classification (69) | Can the API load a trained checkpoint? Are the class names BRIGHT's (background, intact, damaged, destroyed)? |
-| 5 | FastAPI serves outputs via REST, WebSocket and SSE (70, 115) | Route inventory: is there a WebSocket route? Does the SSE stream work? |
-| 6 | Dashboard map with WebSocket-pushed damage overlays and a real-time alert feed (97, 171, 175) | Do the frontend's addresses exist in the route inventory? |
-| 7 | Model serving with PyTorch and ONNX Runtime (108) | Does any API code import `onnxruntime`? |
-| 8 | Routing with NetworkX (Dijkstra on the OSM road graph) (113, 142) | Is a road graph built and a shortest path computed? Are coordinates real? |
-| 9 | 5-layer severity fusion (132) | Does the resolver combine sources, or take the first non-empty one? Can every layer return a value? |
-| 10 | Text cleaning, NER and geocoding in `nlp_filter.py` (130) | Do those functions exist and run? |
-| 11 | CLIP and OCR on social images (131) | Is it called anywhere? Has it been tested on labelled images? |
-| 12 | Docker Compose with exactly two services runs the system (116) | Does `docker compose up` work on a clean clone (`.env.example`, mounts, file-name case)? |
-| 13 | `losses.py`: Dice + CrossEntropy combined (146) | Is it used by training? |
-| 14 | Preprocessed 256×256 tiles (180) | Does the config agree (it lists both 256 and 512)? |
-| 15 | Reported scores: U-Net mIoU 0.4247, HRNet 0.4134 | Are they computed over a whole split with a confusion matrix, on the test set? Can one command reproduce them? |
+| 1 | Each row of "What works today" | Re-check the evidence for that row. A row moves to "Works" only when a test or a run shows it. |
+| 2 | Quick start: `make install` and `make check` work | Run them on a clean clone. Is the result of `make check` described correctly (red or green)? |
+| 3 | `make run` starts the API; `make docker` starts API and dashboard | Only claim this once it works on a clean machine. |
+| 4 | BRIGHT facts (14 disasters, 4,246 pairs, labels 0–3, licences) | Compare with the BRIGHT paper and dataset card. |
+| 5 | Notebook scores (U-Net 0.4247, HRNet 0.4134) and the reasons they are not comparable | Still the latest numbers? Once the scoring script exists, report its results instead, with the command that reproduces them. |
+| 6 | LSTM AUC 0.516 | Matches `models/checkpoints/LSTM_model_card.json`. |
+| 7 | Limits section | Still true? Add new limits as features arrive. |
+| 8 | Repository layout | Every folder listed exists, and no major folder is missing. |
+| 9 | Roadmap phases | Match the current plan; mark finished phases. |
+| 10 | The pinned-dependency notes (Intel-Mac pins) | `requirements.in` and `requirements-dev.in` still contain those pins. |
+
+The old README (at commit `31efce1`) claimed Dijkstra routing, WebSockets,
+ONNX serving and five-source fusion. None existed; `baseline.md` records
+them. Do not let those claims come back until the code does it.

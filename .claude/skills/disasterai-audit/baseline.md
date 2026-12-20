@@ -6,6 +6,8 @@
 
 Statuses: `open`, `fixed`, `n/a` (feature not built yet). Severity: high, medium, low.
 
+Since this baseline, the December 2026 clean-up (branch `chore/repo-cleanup`) removed most of the slop below and rewrote the README. The next audit should mark those items fixed and then update this file.
+
 ## Security (the 18 checks)
 
 | # | Check | Verdict | Severity | Where | Note |
