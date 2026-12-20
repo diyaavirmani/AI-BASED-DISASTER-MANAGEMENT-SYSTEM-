@@ -1,5 +1,1 @@
-# API routes package
-
-from .disasters import router as disasters
-from .resources import router as resources
-from .predict import router as predict
+"""API route modules. src/api/main.py includes each router with its prefix."""

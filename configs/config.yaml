@@ -1,14 +1,17 @@
-# Configuration for Simplified DisasterAI System
+# DisasterAI configuration. Paths are relative to the repo root.
 
 paths:
+  # Trained damage-model weights. The API loads this file at startup, and
+  # src/training/train_damage.py saves its best model here.
   active_checkpoint: "models/checkpoints/active_model.pth"
   raw_data_dir: "data/raw"
   processed_data_dir: "data/processed"
 
-database:
-  url: "sqlite:///./disaster_ai.db"
+# The database comes from the DATABASE_URL environment variable
+# (default: sqlite:///./disaster_ai.db, see src/database/connection.py).
 
 sentinel:
+  # Download chunk size for the Sentinel fetcher (not the model's tile size)
   tile_size: 512
   overlap: 32
   bands:
@@ -25,12 +28,12 @@ model:
   encoder_name: "resnet50"
   encoder_weights: "imagenet"
   in_channels: 9
-  num_classes: 4
-  tile_size: 256
+  num_classes: 4    # background, intact, damaged, destroyed (src/core/damage.py)
+  tile_size: 256    # the model runs on 256x256 tiles, as in training
   hrnet_width: 32
 
 preprocessing:
-  target_hw: 512
+  target_hw: 512    # images are resized to 512x512 first, as in training
 
 training:
   batch_size: 8
@@ -39,7 +42,7 @@ training:
   gamma: 0.1
   max_epochs: 100
   early_stopping_patience: 10
-  checkpoint_path: "checkpoints/damage_model.pth"
+  checkpoint_path: "models/checkpoints/active_model.pth"
 
 data:
   image_dir: "data/processed/images"
@@ -49,5 +52,8 @@ data:
 api:
   host: "0.0.0.0"
   port: 8000
+  # Browser origins allowed to call the API (the Vite dev server and the
+  # Docker frontend)
   cors_origins:
-    - "*"
+    - "http://localhost:5173"
+    - "http://localhost:3000"
