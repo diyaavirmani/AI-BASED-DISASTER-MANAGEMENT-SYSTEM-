@@ -1,417 +1,243 @@
-"""Resource allocation engine with priority scoring and optimal routing.
+"""Resource allocation: which resources to send to which damage zone first.
 
-This module determines which resources to send where and in what order
-during a disaster response. It uses:
-- Priority scoring based on damage severity, population, accessibility, time
-- Dijkstra's algorithm for optimal routing on road networks
-- Resource type matching to zone damage levels
+A "zone" is one DamageAssessment (one model run over one image). For each
+zone this module:
 
-The output drives emergency response decisions in the field.
+1. scores priority from how badly its buildings are damaged and, when
+   known, how many people live there;
+2. picks resource types from the zone's overall damage class;
+3. for each type, picks the nearest available resource that has stock;
+4. estimates distance and travel time in a straight line.
+
+Limits, stated plainly:
+- Distances and times are straight-line estimates at an assumed average
+  speed, not road routes. Real routing (OSRM on OpenStreetMap roads) is
+  phase 4 of the roadmap.
+- The priority weights are a starting guess, not tuned against real
+  response data.
 """
 
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple
-from datetime import datetime, timedelta
+import json
 import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
 
-# Optional: NetworkX for graph algorithms (install with: pip install networkx)
-try:
-    import networkx as nx
-    HAS_NETWORKX = True
-except ImportError:
-    HAS_NETWORKX = False
+from src.core.damage import DamageClass, building_shares, damage_label
 
+# Assumed average road speed for the travel-time estimate
+AVERAGE_SPEED_KMH = 40.0
 
-# ============================================================================
-# DATA STRUCTURES
-# ============================================================================
+# Most units of one resource sent to a single zone in one recommendation
+MAX_UNITS_PER_ZONE = 5
 
-@dataclass
-class AllocationRecommendation:
-    """A recommendation to deploy specific resources to a damage zone.
-    
-    Includes priority score, routing information, and rationale for the
-    recommendation to help emergency coordinators make informed decisions.
-    """
-    zone_id: int
-    zone_damage_level: str  # none, minor, moderate, severe, extreme
-    priority_score: float  # 0-1, higher = more urgent
-    recommended_resources: List[Dict[str, int]]  # [{"type": "medical", "quantity": 5}, ...]
-    estimated_arrival_minutes: int
-    route_geojson: Optional[Dict] = None  # GeoJSON LineString for map display
-    rationale: str = ""  # Human-readable explanation
+# Priority = damage score * DAMAGE_WEIGHT + population score * POPULATION_WEIGHT
+DAMAGE_WEIGHT = 0.7
+POPULATION_WEIGHT = 0.3
+# Population at which the population score reaches 1.0
+POPULATION_FOR_FULL_SCORE = 10_000
 
-
-# ============================================================================
-# PRIORITY SCORING
-# ============================================================================
-
-def compute_priority_score(
-    damage_level: str,
-    population_density: float,
-    road_accessibility: float,
-    hours_since_disaster: float,
-) -> float:
-    """Compute priority score for a damage zone (0-1, higher = more urgent).
-    
-    Factors weighted as:
-    - Damage severity (40%): how much destruction
-    - Population density (30%): how many people affected
-    - Road accessibility (20%): ability to reach zone
-    - Time since disaster (10%): zones grow more critical after 72 hours
-    
-    Args:
-        damage_level: str from {none, minor, moderate, severe, extreme}
-        population_density: float 0-1, normalized population density
-        road_accessibility: float 0-1, where 1=fully passable, 0=blocked
-        hours_since_disaster: float, hours since event started
-    
-    Returns:
-        float 0-1 priority score
-    """
-    # Map damage level strings to numeric values (0-1)
-    damage_score_map = {
-        "none": 0.0,
-        "minor": 0.25,
-        "moderate": 0.5,
-        "severe": 0.75,
-        "extreme": 1.0,
-    }
-    damage_score = damage_score_map.get(damage_level.lower(), 0.0)
-    
-    # Clamp inputs to 0-1
-    population_density = max(0.0, min(1.0, population_density))
-    road_accessibility = max(0.0, min(1.0, road_accessibility))
-    
-    # Time factor: zones become more urgent after 72 hours
-    time_factor = min(hours_since_disaster / 72.0, 1.0)
-    
-    # Weighted sum
-    priority = (
-        damage_score * 0.4 +
-        population_density * 0.3 +
-        road_accessibility * 0.2 +
-        time_factor * 0.1
-    )
-    
-    return min(1.0, max(0.0, priority))
-
-
-# ============================================================================
-# RESOURCE MATCHING
-# ============================================================================
-
-# Mapping of damage levels to required resource types and priorities
-RESOURCE_NEEDS_MATRIX = {
-    "extreme": [
-        ("search_and_rescue", 10),      # Highest priority
-        ("heavy_equipment", 8),
-        ("medical_emergency", 7),
-        ("water", 5),
-        ("food", 5),
-        ("shelter", 3),
-    ],
-    "severe": [
-        ("medical_emergency", 8),
-        ("search_and_rescue", 6),
-        ("water", 6),
-        ("food", 5),
-        ("shelter", 4),
-        ("heavy_equipment", 2),
-    ],
-    "moderate": [
-        ("medical", 5),
-        ("water", 4),
-        ("food", 4),
-        ("shelter", 3),
-        ("search_and_rescue", 2),
-    ],
-    "minor": [
-        ("first_aid", 3),
-        ("food", 2),
-        ("water", 2),
-        ("shelter", 1),
-    ],
-    "none": [],
+# Resource types to send, in order, for each overall damage class
+RESOURCE_NEEDS: Dict[DamageClass, List[str]] = {
+    DamageClass.DESTROYED: ["search_and_rescue", "medical", "heavy_equipment", "shelter", "water", "food"],
+    DamageClass.DAMAGED: ["medical", "shelter", "water", "food"],
+    DamageClass.INTACT: [],
+    DamageClass.BACKGROUND: [],
 }
 
 
-def match_resources_to_zone(
-    zone_damage_level: str,
-    available_resources: List,
-) -> List[Dict[str, int]]:
-    """Match available resources to the needs of a damage zone.
-    
-    Args:
-        zone_damage_level: Damage level of the zone
-        available_resources: List of Resource ORM objects from database
-    
-    Returns:
-        List of dicts: [{"type": "medical", "quantity": 3}, ...]
-        Ordered by priority and availability
-    """
-    needed_types = RESOURCE_NEEDS_MATRIX.get(zone_damage_level.lower(), [])
-    
-    matched = []
-    for needed_type, priority_score in needed_types:
-        # Find available resources of this type
-        for resource in available_resources:
-            if (resource.resource_type == needed_type and 
-                resource.status == "available" and 
-                resource.quantity > 0):
-                # Match up to what's available
-                matched.append({
-                    "type": needed_type,
-                    "quantity": min(resource.quantity, 5),  # Don't over-commit
-                    "resource_id": resource.id,
-                    "priority": priority_score,
-                })
-                break  # Move to next needed type
-    
-    return matched
+@dataclass
+class AllocationRecommendation:
+    """Resources to send to one damage zone, with the reasons."""
+    zone_id: int
+    zone_damage_level: str  # background, intact, damaged, destroyed
+    priority_score: float  # 0-1, higher = more urgent
+    recommended_resources: List[Dict] = field(default_factory=list)
+    estimated_arrival_minutes: Optional[int] = None  # slowest resource, straight-line estimate
+    route_geojson: Optional[Dict] = None  # straight lines from each resource to the zone
+    rationale: str = ""
 
 
 # ============================================================================
-# ROUTING / DISTANCE CALCULATION
+# ZONE FACTS
 # ============================================================================
 
-def calculate_travel_time(
-    source_lat: float,
-    source_lon: float,
-    target_lat: float,
-    target_lon: float,
-    road_quality: float = 1.0,
-) -> float:
-    """Estimate travel time in minutes from source to target.
-    
-    Uses Haversine formula for straight-line distance, then applies
-    road quality factor to estimate actual travel time.
-    
-    Args:
-        source_lat, source_lon: Starting location
-        target_lat, target_lon: Destination location
-        road_quality: 1.0=good roads, 0.5=damaged roads
-    
-    Returns:
-        Estimated travel time in minutes
-    """
-    # Haversine formula for great-circle distance
-    R = 6371  # Earth radius in km
-    lat1, lon1, lat2, lon2 = map(math.radians, [source_lat, source_lon, target_lat, target_lon])
-    
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    
-    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-    distance_km = R * c
-    
-    # Average vehicle speed 40 km/h, affected by road quality
-    avg_speed = 40 * road_quality
-    travel_minutes = (distance_km / avg_speed) * 60
-    
-    return max(5, travel_minutes)  # Minimum 5 minutes
+def zone_damage_class(zone) -> DamageClass:
+    try:
+        return DamageClass(int(zone.damage_level))
+    except (TypeError, ValueError):
+        return DamageClass.BACKGROUND
 
 
-def build_route_geojson(
-    source_lat: float,
-    source_lon: float,
-    target_lat: float,
-    target_lon: float,
-) -> Dict:
-    """Create a GeoJSON LineString representing the route.
-    
-    For this simplified version, we use a straight line. In production,
-    integrate with real routing services (OSRM, Google Maps) that return
-    actual road-based routes.
-    
-    Args:
-        source_lat, source_lon: Starting point
-        target_lat, target_lon: Destination
-    
-    Returns:
-        GeoJSON LineString dict
+def zone_damage_score(zone) -> float:
+    """0-1 damage score from the zone's building pixels.
+
+    Destroyed counts fully and damaged counts half. Falls back on the overall
+    class when the per-class shares are missing.
     """
-    return {
-        "type": "LineString",
-        "coordinates": [
-            [source_lon, source_lat],
-            [target_lon, target_lat],
-        ],
-    }
+    shares = building_shares(
+        getattr(zone, "pct_intact", None),
+        getattr(zone, "pct_damaged", None),
+        getattr(zone, "pct_destroyed", None),
+    )
+    if shares is not None:
+        return min(1.0, (shares["destroyed"] + 0.5 * shares["damaged"]) / 100)
+    return {DamageClass.DESTROYED: 1.0, DamageClass.DAMAGED: 0.5}.get(zone_damage_class(zone), 0.0)
+
+
+def zone_center(zone) -> Optional[Tuple[float, float]]:
+    """(lat, lon) at the mean of the zone's polygon points, or None."""
+    raw = getattr(zone, "damage_zones_geojson", None)
+    if not raw:
+        return None
+    try:
+        geojson = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+
+    lons, lats = [], []
+    for feature in geojson.get("features", []):
+        geometry = feature.get("geometry") or {}
+        if geometry.get("type") != "Polygon":
+            continue
+        for ring in geometry.get("coordinates", [])[:1]:  # outer ring only
+            for lon, lat, *_ in ring:
+                lons.append(lon)
+                lats.append(lat)
+    if not lats:
+        return None
+    return sum(lats) / len(lats), sum(lons) / len(lons)
+
+
+def compute_priority_score(damage_score: float, population: Optional[int]) -> float:
+    """0-1 priority. Without a population figure, damage alone decides."""
+    damage_score = max(0.0, min(1.0, damage_score))
+    if population is None:
+        return damage_score
+    population_score = min(1.0, max(0, population) / POPULATION_FOR_FULL_SCORE)
+    return DAMAGE_WEIGHT * damage_score + POPULATION_WEIGHT * population_score
+
+
+# ============================================================================
+# DISTANCE
+# ============================================================================
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in km."""
+    R = 6371.0
+    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
+    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def straight_line_minutes(distance_km: float) -> int:
+    return max(1, round(distance_km / AVERAGE_SPEED_KMH * 60))
+
+
+def resource_location(resource) -> Optional[Tuple[float, float]]:
+    lat, lon = getattr(resource, "latitude", None), getattr(resource, "longitude", None)
+    if lat is None or lon is None:
+        return None
+    return lat, lon
 
 
 # ============================================================================
 # MAIN ALLOCATION ENGINE
 # ============================================================================
 
-def allocate_resources(
-    damage_zones: List,
-    available_resources: List,
-    road_graph=None,
-) -> List[AllocationRecommendation]:
-    """Compute optimal resource allocation for a disaster event.
-    
-    Algorithm:
-    1. Score each damage zone by priority
-    2. Sort zones by priority (highest first)
-    3. For each zone, find best matching resources
-    4. Calculate optimal route
-    5. Create recommendation
-    
+def allocate_resources(damage_zones: List, available_resources: List) -> List[AllocationRecommendation]:
+    """Recommend resources for each zone, most urgent zone first.
+
     Args:
-        damage_zones: List of DamageAssessment ORM objects from database
-        available_resources: List of Resource ORM objects
-        road_graph: Optional NetworkX graph for Dijkstra routing
-    
+        damage_zones: DamageAssessment rows (or objects with the same fields)
+        available_resources: Resource rows (or objects with the same fields)
+
     Returns:
-        List of AllocationRecommendation objects sorted by priority
+        One AllocationRecommendation per zone that needs and can get at least
+        one resource, sorted by priority. The inputs are not modified.
     """
-    recommendations = []
-    remaining_resources = list(available_resources)  # Copy to avoid modifying original
-    
-    # Score and sort zones by priority
-    zone_scores = []
+    # Stock left to hand out, tracked here so the database rows stay untouched
+    remaining = {
+        r.id: r.quantity for r in available_resources
+        if r.status == "available" and (r.quantity or 0) > 0
+    }
+    by_id = {r.id: r for r in available_resources}
+
+    scored = []
     for zone in damage_zones:
-        # Extract zone properties
-        damage_level = zone.damage_level or "moderate"
-        population = zone.affected_population_estimate or 0
-        
-        # Estimate population density (simplified; in production, use actual data)
-        population_density = min(1.0, population / 10000.0)
-        
-        # Estimate road accessibility (simplified; in production, assess actual roads)
-        # For now, assume accessibility = 1 - (damage_level / 5)
-        damage_value = {"none": 0, "minor": 1, "moderate": 2, "severe": 3, "extreme": 4}.get(
-            damage_level.lower(), 2
-        )
-        road_accessibility = max(0.1, 1.0 - (damage_value / 5.0))
-        
-        # Assume all zones are recent (0-24 hours)
-        hours_since_disaster = 12.0
-        
-        # Compute priority
-        priority = compute_priority_score(
-            damage_level=damage_level,
-            population_density=population_density,
-            road_accessibility=road_accessibility,
-            hours_since_disaster=hours_since_disaster,
-        )
-        
-        zone_scores.append((zone, priority))
-    
-    # Sort by priority descending
-    zone_scores.sort(key=lambda x: x[1], reverse=True)
-    
-    # Allocate resources to zones in priority order
-    for zone, priority in zone_scores:
-        # Find best matching resources
-        matched_resources = match_resources_to_zone(
-            zone_damage_level=zone.damage_level or "moderate",
-            available_resources=remaining_resources,
-        )
-        
-        if not matched_resources:
-            # No resources available for this zone
+        damage_score = zone_damage_score(zone)
+        population = getattr(zone, "affected_population_estimate", None)
+        scored.append((compute_priority_score(damage_score, population), zone))
+    scored.sort(key=lambda item: item[0], reverse=True)
+
+    recommendations = []
+    for priority, zone in scored:
+        level = zone_damage_class(zone)
+        center = zone_center(zone)
+
+        def distance_to_zone(resource) -> float:
+            loc = resource_location(resource)
+            if center is None or loc is None:
+                return math.inf
+            return haversine_km(loc[0], loc[1], center[0], center[1])
+
+        picked = []
+        for resource_type in RESOURCE_NEEDS[level]:
+            candidates = [
+                r for r in available_resources
+                if r.resource_type == resource_type and remaining.get(r.id, 0) > 0
+            ]
+            if not candidates:
+                continue
+
+            best = min(candidates, key=distance_to_zone)
+            quantity = min(remaining[best.id], MAX_UNITS_PER_ZONE)
+            remaining[best.id] -= quantity
+
+            distance = distance_to_zone(best)
+            known = math.isfinite(distance)
+            picked.append({
+                "resource_id": best.id,
+                "type": resource_type,
+                "quantity": quantity,
+                "distance_km": round(distance, 1) if known else None,
+                "eta_minutes": straight_line_minutes(distance) if known else None,
+            })
+
+        if not picked:
             continue
-        
-        # Estimate arrival time (simplified; would use real routing in production)
-        # For now, use a fixed estimate plus distance-based component
-        estimated_arrival = 30  # Base 30 minutes
-        
-        # Extract zone location (simplified; in production, get from geometry)
-        zone_lat, zone_lon = -34.6037, 58.3816  # Placeholder: Buenos Aires
-        
-        # Build route GeoJSON (simplified straight line)
-        route_geojson = build_route_geojson(
-            source_lat=0,
-            source_lon=0,
-            target_lat=zone_lat,
-            target_lon=zone_lon,
-        )
-        
-        # Create rationale
-        rationale = (
-            f"High-priority zone ({zone.damage_level}) with "
-            f"{zone.affected_population_estimate or 0} people affected. "
-            f"Deploying {', '.join([f\"{r['quantity']} {r['type']}\" for r in matched_resources])}."
-        )
-        
-        # Create recommendation
-        recommendation = AllocationRecommendation(
+
+        etas = [p["eta_minutes"] for p in picked if p["eta_minutes"] is not None]
+
+        lines = []
+        for p in picked:
+            loc = resource_location(by_id[p["resource_id"]])
+            if center is not None and loc is not None:
+                lines.append({
+                    "type": "Feature",
+                    "geometry": {"type": "LineString",
+                                 "coordinates": [[loc[1], loc[0]], [center[1], center[0]]]},
+                    "properties": {"resource_id": p["resource_id"], "kind": "straight_line"},
+                })
+
+        population = getattr(zone, "affected_population_estimate", None)
+        sent = ", ".join(f"{p['quantity']} {p['type']}" for p in picked)
+        rationale = f"Zone with {damage_label(level)} buildings"
+        if population is not None:
+            rationale += f" and about {population} people"
+        rationale += f". Sending {sent}."
+        if etas:
+            rationale += " Travel times are straight-line estimates, not road routes."
+        else:
+            rationale += " No travel estimate: the zone or resource locations are missing."
+
+        recommendations.append(AllocationRecommendation(
             zone_id=zone.id,
-            zone_damage_level=zone.damage_level or "moderate",
-            priority_score=priority,
-            recommended_resources=matched_resources,
-            estimated_arrival_minutes=estimated_arrival,
-            route_geojson=route_geojson,
+            zone_damage_level=damage_label(level),
+            priority_score=round(priority, 3),
+            recommended_resources=picked,
+            estimated_arrival_minutes=max(etas) if etas else None,
+            route_geojson={"type": "FeatureCollection", "features": lines} if lines else None,
             rationale=rationale,
-        )
-        
-        recommendations.append(recommendation)
-        
-        # Remove allocated resources from available pool
-        for matched in matched_resources:
-            for resource in remaining_resources:
-                if resource.id == matched.get("resource_id"):
-                    resource.quantity -= matched["quantity"]
-                    if resource.quantity <= 0:
-                        remaining_resources.remove(resource)
-                    break
-    
+        ))
+
     return recommendations
-
-
-# ============================================================================
-# TESTING UTILITIES
-# ============================================================================
-
-def test_allocation():
-    """Test the allocation engine with synthetic data."""
-    
-    # Mock damage zone
-    @dataclass
-    class MockZone:
-        id: int
-        damage_level: str
-        affected_population_estimate: int
-    
-    # Mock resource
-    @dataclass
-    class MockResource:
-        id: int
-        resource_type: str
-        quantity: int
-        status: str = "available"
-    
-    # Create synthetic data
-    zones = [
-        MockZone(id=1, damage_level="extreme", affected_population_estimate=5000),
-        MockZone(id=2, damage_level="severe", affected_population_estimate=2000),
-        MockZone(id=3, damage_level="moderate", affected_population_estimate=1000),
-    ]
-    
-    resources = [
-        MockResource(id=1, resource_type="search_and_rescue", quantity=10),
-        MockResource(id=2, resource_type="medical_emergency", quantity=15),
-        MockResource(id=3, resource_type="water", quantity=50),
-        MockResource(id=4, resource_type="food", quantity=100),
-    ]
-    
-    # Run allocation
-    recommendations = allocate_resources(zones, resources)
-    
-    # Print results
-    print("\n=== ALLOCATION RECOMMENDATIONS ===\n")
-    for i, rec in enumerate(recommendations, 1):
-        print(f"{i}. Zone {rec.zone_id} (Priority: {rec.priority_score:.2f})")
-        print(f"   Damage: {rec.zone_damage_level}")
-        print(f"   Resources: {rec.recommended_resources}")
-        print(f"   ETA: {rec.estimated_arrival_minutes} minutes")
-        print(f"   Rationale: {rec.rationale}\n")
-    
-    return recommendations
-
-
-if __name__ == "__main__":
-    test_allocation()

@@ -13,7 +13,7 @@ Key distinction from database models (models.py):
 """
 
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional, List
+from typing import List, Literal, Optional
 from datetime import datetime
 
 
@@ -56,48 +56,27 @@ class DisasterEventResponse(BaseModel):
 
 
 # ============================================================================
-# DAMAGE ASSESSMENT SCHEMAS
-# ============================================================================
-
-class DamageAssessmentResponse(BaseModel):
-    """Response schema for damage assessment results.
-    
-    Returned after inference on satellite imagery. Note: geometry field is
-    excluded — GeoJSON geometries are handled separately in the route handler
-    to avoid serialization issues with PostGIS types.
-    """
-    id: int
-    event_id: int = Field(..., description="ID of the related disaster event")
-    assessed_at: datetime
-    damage_level: str = Field(..., description="Damage level: none, minor, moderate, severe, extreme")
-    confidence_score: float = Field(..., description="Model confidence 0-1")
-    affected_population_estimate: Optional[int] = Field(None, description="Estimated people affected")
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-# ============================================================================
 # RESOURCE SCHEMAS
 # ============================================================================
 
+# Resource types the planner knows (src/models/resource_allocator.py)
+ResourceType = Literal["search_and_rescue", "medical", "heavy_equipment", "shelter", "water", "food"]
+
+
 class ResourceCreate(BaseModel):
     """Request schema for adding a new resource.
-    
-    Clients send latitude/longitude as raw floats. The route handler converts
-    these to PostGIS Point objects for storage. Never expose raw database
-    geometry types in API schemas.
+
+    Latitude and longitude are stored as plain floats. Without them the
+    planner cannot estimate distance or travel time.
     """
-    resource_type: str = Field(..., description="Type: shelter, water, medical, food, etc.")
+    resource_type: ResourceType = Field(..., description="One of the types the planner knows")
     quantity: int = Field(..., description="Quantity available", ge=0)
     latitude: Optional[float] = Field(None, description="Geographic latitude", ge=-90, le=90)
     longitude: Optional[float] = Field(None, description="Geographic longitude", ge=-180, le=180)
 
 
 class ResourceResponse(BaseModel):
-    """Response schema for resources.
-    
-    Converts PostGIS Point geometry back to lat/lon floats for API clients.
-    """
+    """Response schema for resources."""
     id: int
     resource_type: str
     quantity: int
@@ -107,6 +86,16 @@ class ResourceResponse(BaseModel):
     longitude: Optional[float] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DeployRequest(BaseModel):
+    """Send some units of one resource to one damage zone (assessment)."""
+    resource_id: int
+    zone_id: int = Field(..., description="ID of the damage assessment to send to")
+    quantity_deployed: int = Field(..., ge=1)
+    estimated_arrival_minutes: Optional[int] = Field(
+        None, ge=0, description="Defaults to 30 when not given"
+    )
 
 
 # ============================================================================
@@ -130,25 +119,6 @@ class CrowdsourceReportResponse(BaseModel):
     verified: bool = Field(False, description="Whether a human reviewed this report")
     latitude: Optional[float] = None
     longitude: Optional[float] = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-# ============================================================================
-# ZONE PREDICTION SCHEMAS
-# ============================================================================
-
-class ZonePredictionResponse(BaseModel):
-    """Response schema for zone-level risk predictions.
-    
-    LSTM-based predictions of high-risk zones for proactive resource allocation.
-    """
-    id: int
-    event_id: int
-    zone_name: str
-    risk_score: float = Field(..., description="Predicted risk 0-1")
-    predicted_affected_population: Optional[int] = None
-    prediction_timestamp: datetime
 
     model_config = ConfigDict(from_attributes=True)
 

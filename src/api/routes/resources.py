@@ -2,32 +2,32 @@
 
 Endpoints for:
 - Listing and creating resources
-- Optimal allocation recommendations via Dijkstra routing
+- Allocation recommendations (straight-line distance estimates, not road
+  routing; see src/models/resource_allocator.py)
 - Tracking resource deployments
-- Computing allocation algorithms
 """
+
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from typing import List, Optional, Dict, Any
-from datetime import datetime, timedelta
 
+from src.api.schemas import DeployRequest, ResourceCreate, ResourceListResponse, ResourceResponse
+from src.core.damage import damage_label
 from src.database.connection import get_db
-from src.database.models import Resource, ResourceDeployment, DamageAssessment
-from src.api.schemas import ResourceCreate, ResourceResponse, ResourceListResponse
-from src.models.resource_allocator import (
-    allocate_resources,
-    AllocationRecommendation,
-)
+from src.database.models import DamageAssessment, Resource, ResourceDeployment
+from src.models.resource_allocator import allocate_resources
 
-router = APIRouter(tags=["resources"], prefix="/api/resources")
+router = APIRouter()
 
 
 # ============================================================================
 # LIST RESOURCES
 # ============================================================================
 
-@router.get("/", response_model=ResourceListResponse)
+@router.get("", response_model=ResourceListResponse)
 def list_resources(
     resource_type: Optional[str] = Query(None, description="Filter by resource type"),
     status: Optional[str] = Query(None, description="Filter by status: available, deployed, exhausted"),
@@ -69,7 +69,7 @@ def list_resources(
 # CREATE RESOURCE
 # ============================================================================
 
-@router.post("/", response_model=ResourceResponse, status_code=201)
+@router.post("", response_model=ResourceResponse, status_code=201)
 def create_resource(
     data: ResourceCreate,
     db: Session = Depends(get_db),
@@ -110,72 +110,30 @@ def get_allocation_recommendations(
     event_id: int,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Get optimal resource allocation recommendations for a disaster event.
-    
-    Uses priority scoring and Dijkstra routing to recommend which resources
-    should be deployed to which damaged zones and in what order.
-    
-    Path Parameters:
-    - event_id: The disaster event ID
-    
-    Returns:
-        Dictionary with ranked allocation recommendations
-        Each includes zone details, recommended resources, route, and priority
-        
-    Raises:
-        HTTPException 404: If event not found or no damage zones
+    """Recommend which available resources to send to which damage zones.
+
+    Zones are the event's damage assessments, most urgent first. Distances
+    and travel times are straight-line estimates, not road routes.
     """
-    # Get all damage zones for this event
     damage_zones = db.query(DamageAssessment).filter_by(event_id=event_id).all()
-    
-    if not damage_zones:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No damage zones found for event {event_id}",
-        )
-    
-    # Get all available resources
     available_resources = db.query(Resource).filter_by(status="available").all()
-    
-    if not available_resources:
-        return {
-            "event_id": event_id,
-            "recommendations": [],
-            "warning": "No available resources in the system",
-        }
-    
-    # Call allocation engine
-    try:
-        recommendations = allocate_resources(
-            damage_zones=damage_zones,
-            available_resources=available_resources,
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Allocation algorithm failed: {str(e)}",
-        )
-    
-    # Convert recommendations to JSON-serializable format
-    recommendations_data = []
-    for rec in recommendations:
-        rec_dict = {
-            "zone_id": rec.zone_id,
-            "zone_damage_level": rec.zone_damage_level,
-            "priority_score": float(rec.priority_score),
-            "recommended_resources": rec.recommended_resources,
-            "estimated_arrival_minutes": rec.estimated_arrival_minutes,
-            "route_geojson": rec.route_geojson,
-            "rationale": rec.rationale,
-        }
-        recommendations_data.append(rec_dict)
-    
-    return {
+
+    response: Dict[str, Any] = {
         "event_id": event_id,
-        "total_recommendations": len(recommendations_data),
-        "recommendations": recommendations_data,
         "generated_at": datetime.utcnow().isoformat(),
+        "recommendations": [],
     }
+    if not damage_zones:
+        response["warning"] = "No damage assessments for this event yet"
+        return response
+    if not available_resources:
+        response["warning"] = "No available resources in the system"
+        return response
+
+    response["recommendations"] = [
+        asdict(rec) for rec in allocate_resources(damage_zones, available_resources)
+    ]
+    return response
 
 
 # ============================================================================
@@ -184,79 +142,58 @@ def get_allocation_recommendations(
 
 @router.post("/deploy")
 def deploy_resource(
-    deployment_data: Dict[str, Any],
+    request: DeployRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Deploy a resource to a specific damage zone.
-    
-    Creates a deployment record, updates resource status, and tracks
-    estimated arrival time based on distance and road conditions.
-    
-    Request Body:
-        {
-            "resource_id": int,
-            "zone_id": int,
-            "quantity_deployed": int,
-            "estimated_arrival_minutes": int
-        }
-    
-    Returns:
-        Deployment confirmation with tracking details
+    """Send some units of one resource to one damage zone.
+
+    Creates a deployment record and takes the units out of the resource's
+    stock. The arrival time is the caller's estimate, or 30 minutes.
     """
-    required_fields = {"resource_id", "zone_id", "quantity_deployed"}
-    if not all(field in deployment_data for field in required_fields):
-        raise HTTPException(
-            status_code=422,
-            detail=f"Missing required fields: {required_fields}",
-        )
-    
-    resource_id = deployment_data.get("resource_id")
-    zone_id = deployment_data.get("zone_id")
-    quantity_deployed = deployment_data.get("quantity_deployed")
-    estimated_arrival = deployment_data.get("estimated_arrival_minutes", 30)
-    
-    # Validate resource exists and has sufficient quantity
-    resource = db.query(Resource).filter_by(id=resource_id).first()
+    resource = db.query(Resource).filter_by(id=request.resource_id).first()
     if not resource:
-        raise HTTPException(status_code=404, detail=f"Resource {resource_id} not found")
-    
-    if resource.quantity < quantity_deployed:
+        raise HTTPException(status_code=404, detail=f"Resource {request.resource_id} not found")
+    if resource.status != "available":
+        raise HTTPException(status_code=409, detail=f"Resource {resource.id} is {resource.status}")
+    if resource.quantity < request.quantity_deployed:
         raise HTTPException(
             status_code=422,
-            detail=f"Insufficient quantity. Available: {resource.quantity}, requested: {quantity_deployed}",
+            detail=f"Insufficient quantity. Available: {resource.quantity}, requested: {request.quantity_deployed}",
         )
-    
-    # Validate zone exists
-    zone = db.query(DamageAssessment).filter_by(id=zone_id).first()
+
+    zone = db.query(DamageAssessment).filter_by(id=request.zone_id).first()
     if not zone:
-        raise HTTPException(status_code=404, detail=f"Zone {zone_id} not found")
-    
-    # Create deployment record
+        raise HTTPException(status_code=404, detail=f"Zone {request.zone_id} not found")
+
+    minutes = request.estimated_arrival_minutes
+    if minutes is None:
+        minutes = 30
+
     deployment = ResourceDeployment(
-        resource_id=resource_id,
-        zone_id=zone_id,
-        quantity_deployed=quantity_deployed,
+        resource_id=resource.id,
+        event_id=zone.event_id,
+        zone_id=zone.id,
+        quantity_deployed=request.quantity_deployed,
         status="en_route",
-        estimated_arrival=datetime.utcnow() + timedelta(minutes=estimated_arrival),
+        estimated_arrival=datetime.utcnow() + timedelta(minutes=minutes),
     )
-    
     db.add(deployment)
-    
-    # Update resource: reduce quantity and mark as deployed if fully allocated
-    resource.quantity -= quantity_deployed
+
+    resource.quantity -= request.quantity_deployed
     if resource.quantity == 0:
         resource.status = "deployed"
-    
+
     db.commit()
     db.refresh(deployment)
     db.refresh(resource)
-    
+
     return {
         "deployment_id": deployment.id,
-        "resource_id": resource_id,
+        "event_id": deployment.event_id,
+        "resource_id": resource.id,
         "resource_type": resource.resource_type,
-        "zone_id": zone_id,
-        "quantity_deployed": quantity_deployed,
+        "zone_id": zone.id,
+        "quantity_deployed": deployment.quantity_deployed,
         "status": deployment.status,
         "estimated_arrival": deployment.estimated_arrival.isoformat(),
         "remaining_quantity": resource.quantity,
@@ -272,54 +209,27 @@ def get_deployments(
     event_id: int,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Get all active deployments for a disaster event.
-    
-    Returns current status of all resources deployed to this event,
-    including estimated arrival times and routes.
-    
-    Path Parameters:
-    - event_id: The disaster event ID
-    
-    Returns:
-        Dictionary with deployment tracking information
-    """
-    # Get all zones for this event
-    zones = db.query(DamageAssessment).filter_by(event_id=event_id).all()
-    zone_ids = [z.id for z in zones]
-    
-    if not zone_ids:
-        return {
-            "event_id": event_id,
-            "deployments": [],
-            "total_active": 0,
-        }
-    
-    # Get all deployments to these zones
-    deployments = db.query(ResourceDeployment).filter(
-        ResourceDeployment.zone_id.in_(zone_ids)
-    ).all()
-    
-    # Format deployment data
+    """All deployments for a disaster event, with their status."""
+    deployments = db.query(ResourceDeployment).filter_by(event_id=event_id).all()
+
     deployment_data = []
     for dep in deployments:
-        resource = db.query(Resource).filter_by(id=dep.resource_id).first()
-        zone = db.query(DamageAssessment).filter_by(id=dep.zone_id).first()
-        
-        if resource and zone:
-            dep_dict = {
-                "deployment_id": dep.id,
-                "resource_type": resource.resource_type,
-                "quantity_deployed": dep.quantity_deployed,
-                "zone_damage_level": zone.damage_level,
-                "status": dep.status,
-                "estimated_arrival": dep.estimated_arrival.isoformat(),
-                "created_at": dep.created_at.isoformat() if dep.created_at else None,
-            }
-            deployment_data.append(dep_dict)
-    
+        zone = db.query(DamageAssessment).filter_by(id=dep.zone_id).first() if dep.zone_id else None
+        deployment_data.append({
+            "deployment_id": dep.id,
+            "resource_id": dep.resource_id,
+            "resource_type": dep.resource.resource_type if dep.resource else None,
+            "zone_id": dep.zone_id,
+            "zone_damage_level": damage_label(zone.damage_level) if zone else None,
+            "quantity_deployed": dep.quantity_deployed,
+            "status": dep.status,
+            "estimated_arrival": dep.estimated_arrival.isoformat() if dep.estimated_arrival else None,
+            "deployed_at": dep.deployed_at.isoformat() if dep.deployed_at else None,
+        })
+
     return {
         "event_id": event_id,
-        "total_active": len(deployment_data),
+        "total_active": sum(1 for d in deployment_data if d["status"] != "completed"),
         "deployments": deployment_data,
     }
 
