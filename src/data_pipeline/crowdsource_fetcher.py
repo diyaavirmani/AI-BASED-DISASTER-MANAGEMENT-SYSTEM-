@@ -18,36 +18,20 @@ from datetime import datetime, timedelta
 class SocialMediaScraper:
     """Helper that wraps several social media APIs and other open feeds.
 
-    The class maintains authenticated clients for Twitter (X) and Reddit and
+    The class keeps authenticated clients for Twitter (X) and Reddit and
     provides methods to query each service as well as a few external alert
-    providers.  The results are returned as plain Python structures and may be
-    persisted with :meth:`save_raw_data`.
+    providers. Results are returned as plain Python structures and may be
+    saved with :meth:`save_raw_data`.
     """
+
     def __init__(self, twitter_token_reddit_config: Dict[str, str]) -> None:
         """Initialise API clients once.
 
         Parameters
         ----------
         twitter_token_reddit_config : Dict[str, str]
-            Dictionary holding the necessary bearer/token strings for Twitter and
-            Reddit authentication.
+            Bearer token for Twitter and client settings for Reddit.
         """
-        self.twitter_client = tweepy.Client(bearer_token=twitter_token_reddit_config['twitter_bearer_token'])
-
-        self.reddit_client = praw.Reddit(
-            client_id=twitter_token_reddit_config['reddit_client_id'],
-            client_secret=twitter_token_reddit_config['reddit_client_secret'],
-            user_agent=twitter_token_reddit_config['reddit_user_agent']
-        )
-
-
-# Creating a class for collecting data from X, REDDIT, RELIEF WEB, GDACS
-# Saves raw data and JSON timestamps
-
-
-class SocialMediaScraper:
-    def __init__(self, twitter_token_reddit_config):
-        """Initialise API clients once"""
         self.twitter_client = tweepy.Client(bearer_token=twitter_token_reddit_config['twitter_bearer_token'])
 
         self.reddit_client = praw.Reddit(

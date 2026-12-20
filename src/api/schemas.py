@@ -158,25 +158,25 @@ class ZonePredictionResponse(BaseModel):
 # ============================================================================
 
 class PredictRequest(BaseModel):
-    """Request schema for triggering damage assessment inference.
-    
-    Clients specify the event and which preprocessed tiles to run inference on.
-    Processing is queued asynchronously and returns immediately with a task ID.
+    """Request schema for starting damage inference on one event.
+
+    Inference runs in the background; the response returns a task ID
+    straight away.
     """
     event_id: int = Field(..., description="ID of the disaster event")
-    tile_paths: List[str] = Field(..., description="Paths to preprocessed satellite tiles")
+    optical_path: str = Field(..., description="Path to the pre-event optical image")
+    sar_path: Optional[str] = Field(None, description="Path to the post-event SAR image, if any")
 
 
 class PredictResponse(BaseModel):
     """Response schema for inference requests.
-    
-    Returned immediately. The actual results are available via the task_id
-    using a separate status endpoint.
+
+    Returned immediately. Poll the task ID for progress and results.
     """
     event_id: int
-    zones_detected: int = Field(..., description="Number of damage zones identified")
-    processing_time_seconds: float = Field(..., description="Time to queue inference")
-    task_id: str = Field(..., description="Async task ID to check status later")
+    task_id: str = Field(..., description="Task ID to check progress later")
+    status: str
+    message: str
 
 
 # ============================================================================

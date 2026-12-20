@@ -8,13 +8,13 @@ import torch
 import numpy as np
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 
 from src.database.connection import get_db, SessionLocal
 from src.database.models import DamageAssessment, DisasterEvent
 from src.data_pipeline.preprocessor import build_9channel_input, tile_array, stitch_tiles
+from src.api.schemas import PredictRequest, PredictResponse
 
 router = APIRouter(tags=["predict"], prefix="/api/predict")
 
@@ -22,19 +22,6 @@ router = APIRouter(tags=["predict"], prefix="/api/predict")
 # For a single-server deployment this is fine
 # Replace with Redis if you ever run multiple server instances
 TASK_STATUS = {}
-
-
-class PredictRequest(BaseModel):
-    event_id: int
-    optical_path: str
-    sar_path: str = None  # Optional — model handles missing SAR gracefully
-
-
-class PredictResponse(BaseModel):
-    event_id: int
-    task_id: str
-    status: str
-    message: str
 
 
 def run_inference_background(task_id: str, event_id: int,
