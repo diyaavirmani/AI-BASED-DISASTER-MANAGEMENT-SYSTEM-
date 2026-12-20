@@ -1,5 +1,6 @@
-"""API package (FastAPI app and routes)."""
+"""API package (FastAPI app and routes).
 
-from .main import app  # noqa: F401
-
-__all__ = ["app"]
+The app lives in ``src.api.main`` (run it with ``uvicorn src.api.main:app``).
+Nothing is imported here, so importing ``src.api.schemas`` does not start
+loading the whole app.
+"""
