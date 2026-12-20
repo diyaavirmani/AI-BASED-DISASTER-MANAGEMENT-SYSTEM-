@@ -90,7 +90,6 @@ def filter_relevant_reports(
     return relevant
 
 
-# INSTRUCTION 110: Main integration function
 def filter_and_enrich(
     raw_reports: List[Dict[str, Any]],
     event_id: str,
@@ -141,7 +140,7 @@ def filter_and_enrich(
         # Get image results for this specific report (if available)
         report_image_results = image_results or []
         
-        # INSTRUCTION 110: Call severity_resolver after text and image processing
+        # Resolve severity after text and image processing
         from src.data_pipeline.severity_resolver import resolve_severity, format_severity_result
         
         try:

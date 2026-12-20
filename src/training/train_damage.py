@@ -10,7 +10,7 @@ from src.training.metrics import compute_all_metrics
 
 
 # --------------------------------------------------
-# 141. TRAIN ONE EPOCH
+# Train one epoch
 # --------------------------------------------------
 def train_one_epoch(model, dataloader, optimizer, loss_fn, device):
     model.train()
@@ -35,7 +35,7 @@ def train_one_epoch(model, dataloader, optimizer, loss_fn, device):
 
 
 # --------------------------------------------------
-# 142. VALIDATE ONE EPOCH
+# Validate one epoch
 # --------------------------------------------------
 def validate_one_epoch(model, dataloader, loss_fn, metrics_fn, device):
     model.eval()
@@ -69,7 +69,7 @@ def validate_one_epoch(model, dataloader, loss_fn, metrics_fn, device):
 
 
 # --------------------------------------------------
-# 143. SAVE CHECKPOINT
+# Save checkpoint
 # --------------------------------------------------
 def save_checkpoint(model, optimizer, epoch, val_iou, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -83,7 +83,7 @@ def save_checkpoint(model, optimizer, epoch, val_iou, path):
 
 
 # --------------------------------------------------
-# 144. LOAD CHECKPOINT
+# Load checkpoint
 # --------------------------------------------------
 def load_checkpoint(model, optimizer, path, device):
     checkpoint = torch.load(path, map_location=device)
@@ -95,7 +95,7 @@ def load_checkpoint(model, optimizer, path, device):
 
 
 # --------------------------------------------------
-# 145. MAIN TRAIN FUNCTION
+# Main train function
 # --------------------------------------------------
 def train(config):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -177,7 +177,7 @@ def train(config):
 
 
 # --------------------------------------------------
-# 146. FIRST RUN (DEBUG MODE)
+# First run (debug mode)
 # --------------------------------------------------
 if __name__ == "__main__":
     import yaml

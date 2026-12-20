@@ -130,7 +130,7 @@ class TestResolveFromImage(unittest.TestCase):
     """Test Layer 3: Social media image analysis resolution."""
     
     def test_case_1_high_confidence_severe(self):
-        """INSTRUCTION 111 CASE 2: Image with high confidence 'severe' rating."""
+        """Image with high confidence 'severe' rating."""
         image_results = [
             {
                 'severity': 'severe',
@@ -195,7 +195,7 @@ class TestResolveFromText(unittest.TestCase):
     """Test Layer 4: Text keyword resolution."""
     
     def test_case_1_catastrophic_text(self):
-        """INSTRUCTION 111 CASE 1: Text with 'catastrophic' keyword."""
+        """Text with 'catastrophic' keyword."""
         text = "This is a catastrophic disaster with massive destruction."
         
         score, source = resolve_from_text(text)
@@ -214,7 +214,7 @@ class TestResolveFromText(unittest.TestCase):
         self.assertEqual(source, 'text_keywords')
     
     def test_case_3_generic_text_no_keywords(self):
-        """INSTRUCTION 111 CASE 3: Generic text with no severity keywords."""
+        """Generic text with no severity keywords."""
         text = "This is just regular text about the weather."
         
         score, source = resolve_from_text(text)
@@ -270,7 +270,7 @@ class TestResolveSeverity(unittest.TestCase):
         self.assertEqual(label, 'critical')
     
     def test_case_1_text_keywords_layer(self):
-        """INSTRUCTION 111 CASE 1: Post with catastrophic - text layer."""
+        """Post with catastrophic - text layer."""
         mock_session = Mock()
         mock_session.query.return_value.filter.return_value.first.return_value = None
         mock_session.query.return_value.filter.return_value.all.return_value = []
@@ -285,7 +285,7 @@ class TestResolveSeverity(unittest.TestCase):
         self.assertEqual(label, 'critical')
     
     def test_case_2_image_analysis_layer(self):
-        """INSTRUCTION 111 CASE 2: Post with image analysis - image layer."""
+        """Post with image analysis - image layer."""
         mock_session = Mock()
         mock_session.query.return_value.filter.return_value.first.return_value = None
         mock_session.query.return_value.filter.return_value.all.return_value = []
@@ -302,7 +302,7 @@ class TestResolveSeverity(unittest.TestCase):
         self.assertEqual(label, 'severe')
     
     def test_case_3_unresolved(self):
-        """INSTRUCTION 111 CASE 3: Generic text, no images - unresolved."""
+        """Generic text, no images - unresolved."""
         mock_session = Mock()
         mock_session.query.return_value.filter.return_value.first.return_value = None
         mock_session.query.return_value.filter.return_value.all.return_value = []

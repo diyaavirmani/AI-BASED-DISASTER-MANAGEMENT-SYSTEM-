@@ -17,7 +17,7 @@ from typing import Dict, List, Tuple, Optional, Any
 
 logger = logging.getLogger(__name__)
 
-# INSTRUCTION 103: SEVERITY_KEYWORDS constant
+# Keywords for the text layer (layer 4)
 SEVERITY_KEYWORDS: Dict[str, float] = {
     "catastrophic": 1.0,
     "apocalyptic": 1.0,
@@ -36,7 +36,7 @@ SEVERITY_KEYWORDS: Dict[str, float] = {
 }
 
 
-# INSTRUCTION 104: Layer 1 - GDACS resolution
+# Layer 1 - GDACS resolution
 def resolve_from_gdacs(event_id: str, db_session: Any) -> Tuple[Optional[float], Optional[str]]:
     """
     Layer 1: Query database for GDACS alert score.
@@ -74,7 +74,7 @@ def resolve_from_gdacs(event_id: str, db_session: Any) -> Tuple[Optional[float],
     return (None, None)
 
 
-# INSTRUCTION 105: Layer 2 - Satellite imagery resolution
+# Layer 2 - Satellite imagery resolution
 def resolve_from_satellite(event_id: str, db_session: Any) -> Tuple[Optional[float], Optional[str]]:
     """
     Layer 2: Query damage assessments from satellite imagery.
@@ -130,7 +130,7 @@ def resolve_from_satellite(event_id: str, db_session: Any) -> Tuple[Optional[flo
     return (None, None)
 
 
-# INSTRUCTION 106: Layer 3 - Social media image analysis resolution
+# Layer 3 - Social media image analysis resolution
 def resolve_from_image(image_analysis_results: List[Dict[str, Any]]) -> Tuple[Optional[float], Optional[str]]:
     """
     Layer 3: Extract severity from social media image analysis.
@@ -184,7 +184,7 @@ def resolve_from_image(image_analysis_results: List[Dict[str, Any]]) -> Tuple[Op
     return (None, None)
 
 
-# INSTRUCTION 107: Layer 4 - Text keyword resolution
+# Layer 4 - Text keyword resolution
 def resolve_from_text(cleaned_text: str) -> Tuple[Optional[float], Optional[str]]:
     """
     Layer 4: Extract severity from text using keyword matching.
@@ -226,7 +226,7 @@ def resolve_from_text(cleaned_text: str) -> Tuple[Optional[float], Optional[str]
     return (None, None)
 
 
-# INSTRUCTION 108: Main orchestrator function
+# Main orchestrator function
 def resolve_severity(
     text_result: str,
     image_results: List[Dict[str, Any]],
@@ -328,7 +328,7 @@ def _compute_severity_label(score: Optional[float]) -> str:
         return 'minimal'
 
 
-# INSTRUCTION 109: Format the result for database storage
+# Format the result for database storage
 def format_severity_result(
     score: Optional[float],
     source: str,
