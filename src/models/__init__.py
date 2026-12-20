@@ -1,5 +1,6 @@
-"""Machine learning models package."""
+"""Machine learning models package.
 
-from . import unet, hrnet, sam_prompter, fusion_model, zone_predictor, resource_allocator
-
-__all__ = ["unet", "hrnet", "sam_prompter", "fusion_model", "zone_predictor", "resource_allocator"]
+Import each model module where it is used, for example
+``from src.models.unet import load_trained_model``. Nothing is imported
+here, so a problem in one model file cannot break the others.
+"""

@@ -1,5 +1,6 @@
-"""Training utilities and scripts package."""
+"""Training utilities and scripts package.
 
-from . import train_damage, train_zone, evaluate, augmentation
-
-__all__ = ["train_damage", "train_zone", "evaluate", "augmentation"]
+Import each module where it is used, for example
+``from src.training.metrics import compute_all_metrics``. Nothing is
+imported here, so one module's dependencies are not needed by the others.
+"""
