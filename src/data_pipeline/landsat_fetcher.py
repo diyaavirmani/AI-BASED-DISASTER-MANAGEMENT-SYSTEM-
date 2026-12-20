@@ -42,7 +42,8 @@ class LandsatFetcher:
         self.authenticate_gee()
         self.collection_name = self.config.get('landsat', {}).get('collection', 'LANDSAT/LC09/C02/T1_L2')
         self.scale = self.config.get('landsat', {}).get('scale', 30)
-        self.max_cloud_cover = self.config.get('landsat', {}).get('max_cloud_cover', 0.2)
+        # CLOUD_COVER on Landsat scenes is a percentage (0-100)
+        self.max_cloud_cover = self.config.get('landsat', {}).get('max_cloud_cover', 20)
         
     def _load_config(self, config_path: str) -> Dict[str, Any]:
         """Load configuration from YAML file."""
@@ -127,7 +128,7 @@ class LandsatFetcher:
             geometry: ee.Geometry object representing the area of interest
             date_start: Start date in format 'YYYY-MM-DD' (e.g., '2024-01-15')
             date_end: End date in format 'YYYY-MM-DD'
-            max_cloud_cover: Maximum cloud cover threshold (0.0-1.0, default from config)
+            max_cloud_cover: Maximum cloud cover in percent (0-100, default from config)
         
         Returns:
             ee.Image: The Landsat image with minimum cloud cover, or None if no images found
@@ -137,7 +138,7 @@ class LandsatFetcher:
                 geometry, 
                 date_start='2024-05-01', 
                 date_end='2024-05-31',
-                max_cloud_cover=0.15
+                max_cloud_cover=15
             )
         """
         if max_cloud_cover is None:
@@ -173,8 +174,7 @@ class LandsatFetcher:
         downstream processing.
         
         Band Selection (Landsat 8/9 Level 2):
-        - ST_B10: Thermal Infrared Band 10 (retrieved)
-        - ST_B11: Thermal Infrared Band 11 (retrieved) 
+        - ST_B10: Surface temperature from thermal band 10 (Level 2 has no ST_B11)
         - SR_B4: Red band (Surface Reflectance)
         - SR_B5: Near Infrared band (for vegetation indices)
         - SR_B6: Shortwave Infrared 1
@@ -200,7 +200,7 @@ class LandsatFetcher:
         try:
             # Select the required bands
             # Thermal bands for temperature analysis
-            thermal_bands = ['ST_B10', 'ST_B11']
+            thermal_bands = ['ST_B10']
             
             # Surface reflectance bands for indices
             reflectance_bands = ['SR_B4', 'SR_B5', 'SR_B6', 'SR_B7']
@@ -211,7 +211,7 @@ class LandsatFetcher:
             processed_image = image.select(all_bands)
             
             # Rename bands for consistency
-            new_names = ['thermal_b10', 'thermal_b11', 'red', 'nir', 'swir1', 'swir2']
+            new_names = ['thermal_b10', 'red', 'nir', 'swir1', 'swir2']
             processed_image = processed_image.rename(new_names)
             
             logger.info(f"Successfully processed {len(all_bands)} bands from Landsat image")
@@ -224,15 +224,15 @@ class LandsatFetcher:
     
     def convert_thermal_to_celsius(self, image: ee.Image) -> ee.Image:
         """
-        Convert Landsat Level-2 thermal bands from raw values to Celsius.
+        Convert the Landsat Collection 2 Level-2 surface temperature band to Celsius.
         
-        Applies the Landsat Level-2 scale conversion formula:
-        (1) Multiply ST_B10 and ST_B11 by 0.0003802
+        Applies the Level-2 scale conversion formula:
+        (1) Multiply ST_B10 by 0.00341802
         (2) Add 149.0 (converts to Kelvin)
         (3) Subtract 273.15 (converts Kelvin to Celsius)
         
         Args:
-            image: ee.Image containing ST_B10 and ST_B11 bands
+            image: ee.Image from select_and_process_bands (band thermal_b10)
         
         Returns:
             ee.Image: Image with thermal bands converted to Celsius
@@ -242,30 +242,16 @@ class LandsatFetcher:
             # Resulting thermal bands will have values around 0-30 degrees C
         """
         try:
-            # Extract thermal bands
-            st_b10 = image.select('thermal_b10')
-            st_b11 = image.select('thermal_b11')
+            # Collection 2 Level-2 ST_B10: kelvin = DN * 0.00341802 + 149.0
+            st_b10_celsius = (image.select('thermal_b10')
+                              .multiply(0.00341802)
+                              .add(149.0)
+                              .subtract(273.15)
+                              .rename('thermal_b10_celsius'))
             
-            # Apply scale factor: multiply by 0.0003802
-            st_b10_scaled = st_b10.multiply(0.0003802)
-            st_b11_scaled = st_b11.multiply(0.0003802)
+            converted_image = image.addBands(st_b10_celsius)
             
-            # Add 149.0 to convert to Kelvin
-            st_b10_kelvin = st_b10_scaled.add(149.0)
-            st_b11_kelvin = st_b11_scaled.add(149.0)
-            
-            # Subtract 273.15 to convert to Celsius
-            st_b10_celsius = st_b10_kelvin.subtract(273.15)
-            st_b11_celsius = st_b11_kelvin.subtract(273.15)
-            
-            # Rename the converted bands
-            st_b10_celsius = st_b10_celsius.rename('thermal_b10_celsius')
-            st_b11_celsius = st_b11_celsius.rename('thermal_b11_celsius')
-            
-            # Add converted thermal bands back to image
-            converted_image = image.addBands([st_b10_celsius, st_b11_celsius])
-            
-            logger.info("Successfully converted thermal bands to Celsius")
+            logger.info("Successfully converted thermal band to Celsius")
             
             return converted_image
         
@@ -281,7 +267,7 @@ class LandsatFetcher:
         reflectance bands into a single composite image for downstream analysis.
         
         Includes:
-        - Thermal bands (Celsius): thermal_b10_celsius, thermal_b11_celsius
+        - Thermal band (Celsius): thermal_b10_celsius
         - Reflectance bands: red, nir, swir1, swir2
         
         Args:
@@ -297,8 +283,8 @@ class LandsatFetcher:
             # Extract reflectance bands
             reflectance_bands = image.select(['red', 'nir', 'swir1', 'swir2'])
             
-            # Extract converted thermal bands
-            thermal_celsius_bands = image.select(['thermal_b10_celsius', 'thermal_b11_celsius'])
+            # Extract the converted thermal band
+            thermal_celsius_bands = image.select(['thermal_b10_celsius'])
             
             # Combine all bands using addBands
             composite_image = reflectance_bands.addBands(thermal_celsius_bands)
@@ -603,7 +589,7 @@ if __name__ == "__main__":
             # For now, just verify the test ran without errors
             print("✓ Test completed without errors")
             print("✓ Export task is processing asynchronously in GEE")
-            print("✓ GeoTIFF will have 6 bands: red, nir, swir1, swir2, thermal_b10_c, thermal_b11_c")
+            print("✓ GeoTIFF will have 5 bands: red, nir, swir1, swir2, thermal_b10_celsius")
         except Exception as e:
             print(f"Note: GeoTIFF file not yet available (GEE export still processing): {e}")
     
