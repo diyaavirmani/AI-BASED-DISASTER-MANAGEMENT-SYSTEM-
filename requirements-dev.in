@@ -1,0 +1,18 @@
+# Everything in requirements.in, plus training, model export and test tools.
+# Regenerate the pinned requirements-dev.txt with `make lock`.
+-r requirements.in
+
+# Training (src/training)
+albumentations
+mlflow>=3
+scikit-learn
+
+# Model export (scripts/export_onnx.py).
+# onnxruntime stopped publishing Intel-Mac builds after 1.23.2.
+onnxruntime<=1.23.2 ; sys_platform == 'darwin' and platform_machine == 'x86_64'
+onnxruntime ; sys_platform != 'darwin' or platform_machine != 'x86_64'
+
+# Tests and lint
+pytest
+httpx
+ruff
