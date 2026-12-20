@@ -1,7 +1,5 @@
-# docker-compose.yml — SIMPLIFIED VERSION
-# Down from 6 services to 2. SQLite lives inside the API container.
-
-version: '3.8'
+# docker-compose.yml — the API (FastAPI + SQLite) and the dashboard
+# Run with: docker compose up --build   (or: make docker)
 
 services:
 
@@ -10,23 +8,29 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
-    env_file: .env
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # The SQLite file lives in the mounted data folder, so it survives
+      # restarts. (Mounting a single file that does not exist yet makes
+      # Docker create a folder in its place.)
+      - DATABASE_URL=sqlite:////app/data/disaster_ai.db
     volumes:
-      - ./data:/app/data                         # satellite images
-      - ./models/checkpoints:/app/checkpoints    # model weights
-      - ./disaster_ai.db:/app/disaster_ai.db     # SQLite database file
-    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+      - ./data:/app/data                                   # images and the database
+      - ./models/checkpoints:/app/models/checkpoints       # model weights (config: paths.active_checkpoint)
     restart: unless-stopped
 
   frontend:
     build:
       context: frontend
-      dockerfile: Dockerfile.simple              # lightweight Vite server
+      dockerfile: Dockerfile.simple
+      args:
+        # Vite bakes this into the built files, so it is a build argument
+        VITE_API_URL: http://localhost:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - api
-    environment:
-      - VITE_API_URL=http://localhost:8000
     restart: unless-stopped

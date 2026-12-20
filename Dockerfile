@@ -28,5 +28,6 @@ COPY configs/ ./configs/
 # Expose the API port
 EXPOSE 8000
 
-# Run the FastAPI application
-CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# Run the FastAPI application. One worker only: inference task status is
+# kept in memory, and separate worker processes would not share it.
+CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
