@@ -1,48 +1,40 @@
 # src/data_pipeline/preprocessor.py
-# KEY SECTION — the preprocess_for_inference() function
-# This is what runs on LIVE satellite images from Planet/GEE
+# Turns raw optical + SAR images into the 9-channel input the damage model
+# expects, and splits/stitches tiles for inference. The steps here must match
+# the training notebook (notebooks/DisasterAI_Training.ipynb, cell 8) exactly,
+# or the model sees different numbers from the ones it learned on.
 
 import numpy as np
 import rasterio
 import cv2
 from scipy.ndimage import uniform_filter
-from pathlib import Path
 
 
-# ── These MUST match Colab exactly ───────────────────────────
+def load_geotiff(path):
+    """Read a GeoTIFF. Returns (array of shape (bands, H, W), rasterio profile)."""
+    with rasterio.open(path) as src:
+        return src.read(), src.profile.copy()
 
-def normalize_channel(ch, method='minmax'):
-    """
-    Normalize a 2D array.
-    MUST match the normalization used during Colab training.
-    Optical → minmax, SAR → zscore
-    """
+
+def normalize_channel(ch):
+    """Min-max scale a 2D array to [0, 1], the same formula as the notebook."""
     ch = ch.astype(np.float32)
-    if method == 'minmax':
-        mn, mx = np.nanmin(ch), np.nanmax(ch)
-        if mx > mn:
-            return (ch - mn) / (mx - mn)
-        return np.zeros_like(ch)
-    elif method == 'zscore':
-        mu = np.nanmean(ch)
-        sigma = np.nanstd(ch)
-        if sigma > 0:
-            return np.clip((ch - mu) / sigma, -3, 3) / 6 + 0.5
-        return np.full_like(ch, 0.5)
-    return ch
+    mn, mx = np.nanmin(ch), np.nanmax(ch)
+    return (ch - mn) / (mx - mn + 1e-8)
 
+
+# np.where computes both branches, so zero denominators raise warnings even
+# though those pixels get 0.0; the errstate blocks silence just that.
 
 def compute_ndvi(red, nir):
     d = nir + red
-    return np.clip(np.where(d > 0, (nir - red) / d, 0.0), -1.0, 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.clip(np.where(d > 0, (nir - red) / d, 0.0), -1.0, 1.0)
 
 def compute_ndwi(green, nir):
     d = green + nir
-    return np.clip(np.where(d > 0, (green - nir) / d, 0.0), -1.0, 1.0)
-
-def compute_nbr(nir, swir):
-    d = nir + swir
-    return np.clip(np.where(d > 0, (nir - swir) / d, 0.0), -1.0, 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.clip(np.where(d > 0, (green - nir) / d, 0.0), -1.0, 1.0)
 
 def compute_sar_coherence(vv, vh, window=5):
     a = vv.astype(np.complex64)
@@ -51,7 +43,8 @@ def compute_sar_coherence(vv, vh, window=5):
     pa    = uniform_filter(np.real(a * np.conj(a)), size=window)
     pb    = uniform_filter(np.real(b * np.conj(b)), size=window)
     denom = np.sqrt(pa * pb)
-    coh   = np.where(denom > 0, cross / denom, 0.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        coh = np.where(denom > 0, cross / denom, 0.0)
     return np.clip(np.abs(coh), 0.0, 1.0).astype(np.float32)
 
 
@@ -60,25 +53,26 @@ def build_9channel_input(optical_array, sar_array, target_hw=512):
     Converts raw optical + SAR arrays into the exact 9-channel
     input format the trained model expects.
 
-    CHANNEL LAYOUT (must match Colab training exactly):
-      ch 0: R          (optical, minmax normalized)
-      ch 1: G          (optical, minmax normalized)
-      ch 2: B          (optical, minmax normalized)
-      ch 3: VV_SAR     (SAR, zscore normalized)
-      ch 4: VH_SAR     (SAR, zscore normalized)
-      ch 5: NDVI       (rescaled to [0,1])
-      ch 6: NDWI       (rescaled to [0,1])
-      ch 7: NBR        (rescaled to [0,1])
+    CHANNEL LAYOUT (same as the training notebook):
+      ch 0: R          (optical, min-max)
+      ch 1: G          (optical, min-max)
+      ch 2: B          (optical, min-max)
+      ch 3: VV_SAR     (SAR, min-max)
+      ch 4: VH_SAR     (SAR, min-max)
+      ch 5: NDVI       (from an estimated NIR, rescaled to [0,1])
+      ch 6: NDWI       (from an estimated NIR, rescaled to [0,1])
+      ch 7: |NIR_est - VV|, min-max (the notebook calls it pseudo NBR)
       ch 8: Coherence  ([0,1])
 
     Args:
-      optical_array: (H, W, 3+) numpy array — RGB from Sentinel-2 or Planet
-      sar_array:     (H, W, 2)  numpy array — VV, VH from Sentinel-1
-                     Pass None if SAR unavailable — filled with zeros
-      target_hw:     resize to this square size
+      optical_array: (H, W, 3+) numpy array, pre-event RGB
+      sar_array:     (H, W, 2) numpy array, post-event SAR (VV, VH), or None.
+                     None fills the SAR channels with zeros; the model was
+                     always trained with SAR, so expect worse results.
+      target_hw:     resize to this square size (the notebook used 512)
 
     Returns:
-      stacked: (target_hw, target_hw, 9) float32  values in [0,1]
+      stacked: (target_hw, target_hw, 9) float32, values in [0,1]
     """
 
     H = target_hw
@@ -104,28 +98,21 @@ def build_9channel_input(optical_array, sar_array, target_hw=512):
                 for c in range(2)
             ], axis=-1)
     else:
-        # No SAR available — fill with zeros
-        # Model learned to handle this from training
+        # No SAR available: fill with zeros (see the docstring)
         sar = np.zeros((H, H, 2), dtype=np.float32)
 
-    # ── Normalize optical (minmax per channel) ────────────────
-    opt_norm = np.stack([
-        normalize_channel(opt[:,:,c], 'minmax') for c in range(3)
-    ], axis=-1)
-
-    # ── Normalize SAR (zscore per channel) ───────────────────
-    sar_norm = np.stack([
-        normalize_channel(sar[:,:,c], 'zscore') for c in range(2)
-    ], axis=-1)
+    # ── Normalize optical and SAR (min-max per channel) ───────
+    opt_norm = np.stack([normalize_channel(opt[:,:,c]) for c in range(3)], axis=-1)
+    sar_norm = np.stack([normalize_channel(sar[:,:,c]) for c in range(2)], axis=-1)
 
     # ── Spectral indices ──────────────────────────────────────
     R, G, B = opt_norm[:,:,0], opt_norm[:,:,1], opt_norm[:,:,2]
-    # Approximate NIR (same approximation as Colab training)
+    # BRIGHT has no NIR band, so NIR is estimated from RGB (as in training)
     NIR_approx = R * 0.4 + G * 0.3 + B * 0.3
 
     ndvi = (compute_ndvi(R, NIR_approx) + 1) / 2
     ndwi = (compute_ndwi(G, NIR_approx) + 1) / 2
-    nbr  = (compute_nbr(NIR_approx, sar_norm[:,:,0]) + 1) / 2
+    pseudo_nbr = normalize_channel(np.abs(NIR_approx - sar_norm[:,:,0]))
     coh  = compute_sar_coherence(sar_norm[:,:,0], sar_norm[:,:,1])
 
     # ── Stack into 9 channels ─────────────────────────────────
@@ -134,7 +121,7 @@ def build_9channel_input(optical_array, sar_array, target_hw=512):
         sar_norm,                       # ch 3,4
         ndvi[:,:,np.newaxis],           # ch 5
         ndwi[:,:,np.newaxis],           # ch 6
-        nbr[:,:,np.newaxis],            # ch 7
+        pseudo_nbr[:,:,np.newaxis],     # ch 7
         coh[:,:,np.newaxis]             # ch 8
     ], axis=-1).astype(np.float32)
 
@@ -144,6 +131,10 @@ def build_9channel_input(optical_array, sar_array, target_hw=512):
 def tile_array(array, tile_size=256, overlap=32):
     """Split array into overlapping tiles. Returns tiles + positions."""
     H, W   = array.shape[:2]
+    if H < tile_size or W < tile_size:
+        raise ValueError(f"image {H}x{W} is smaller than the tile size {tile_size}")
+    if not 0 <= overlap < tile_size:
+        raise ValueError(f"overlap must be between 0 and tile_size - 1, got {overlap}")
     stride = tile_size - overlap
     tiles, positions = [], []
     y = 0
@@ -161,11 +152,14 @@ def tile_array(array, tile_size=256, overlap=32):
     return tiles, positions
 
 
-def stitch_tiles(tile_predictions, positions,
-                  full_h, full_w, num_classes=4, overlap=32):
+def stitch_probabilities(tile_predictions, positions,
+                          full_h, full_w, num_classes=4, overlap=32):
     """
-    Reassembles tile predictions into a full damage map.
-    Uses centre-only regions to avoid boundary artifacts.
+    Reassembles per-tile class probabilities into one (num_classes, H, W) map.
+
+    Each tile drops a margin of overlap // 2 pixels on the sides it shares
+    with a neighbour, to avoid tile-edge artefacts. Sides on the image border
+    are kept, so every pixel gets a prediction.
     """
     margin = overlap // 2
     output = np.zeros((num_classes, full_h, full_w), dtype=np.float32)
@@ -173,17 +167,24 @@ def stitch_tiles(tile_predictions, positions,
 
     for pred, (ys, ye, xs, xe) in zip(tile_predictions, positions):
         # pred shape: (num_classes, tile_h, tile_w)
-        cy_s = ys + margin
-        cy_e = ye - margin
-        cx_s = xs + margin
-        cx_e = xe - margin
+        top    = margin if ys > 0 else 0
+        bottom = margin if ye < full_h else 0
+        left   = margin if xs > 0 else 0
+        right  = margin if xe < full_w else 0
 
-        output[:, cy_s:cy_e, cx_s:cx_e] += \
-            pred[:, margin:-margin, margin:-margin]
-        count[cy_s:cy_e, cx_s:cx_e] += 1
+        tile_h, tile_w = ye - ys, xe - xs
+        output[:, ys + top:ye - bottom, xs + left:xe - right] += \
+            pred[:, top:tile_h - bottom, left:tile_w - right]
+        count[ys + top:ye - bottom, xs + left:xe - right] += 1
 
     # Average overlapping regions
     count = np.maximum(count, 1)
-    output = output / count[np.newaxis, :, :]
+    return output / count[np.newaxis, :, :]
 
-    return output.argmax(axis=0).astype(np.uint8)  # (H, W) damage class map
+
+def stitch_tiles(tile_predictions, positions,
+                  full_h, full_w, num_classes=4, overlap=32):
+    """Like stitch_probabilities, but returns the (H, W) class map."""
+    probs = stitch_probabilities(tile_predictions, positions,
+                                 full_h, full_w, num_classes, overlap)
+    return probs.argmax(axis=0).astype(np.uint8)
