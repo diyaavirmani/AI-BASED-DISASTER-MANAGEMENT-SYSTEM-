@@ -121,19 +121,3 @@ if __name__ == "__main__":
     normal_sequence = torch.tensor([[20, 2, 5, 0, 0, 0, 500, 10]] * 30, dtype=torch.float32).unsqueeze(0)
     normal_risk = model(normal_sequence)
     print(f"Predicted risk score for normal pattern: {normal_risk.item():.4f}")
-    
-    # Test predict_risk_map
-    zones_list = ["zone_1", "zone_2", "zone_3"]
-    current_date = datetime.now()
-    risk_map = predict_risk_map(model, zones_list, current_date)
-    print("Risk map:", risk_map)
-    model : Optional[object]
-        Trained LSTM model instance.
-
-    Returns
-    -------
-    List[dict]
-        List of predicted zones with confidence scores.
-    """
-    logger.info("Predicting disaster zones from time-series data")
-    return []

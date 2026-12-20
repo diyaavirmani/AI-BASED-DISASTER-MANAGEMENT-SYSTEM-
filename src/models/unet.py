@@ -1,8 +1,10 @@
-# U-Net architecture placeholder
+# U-Net damage segmentation model (4 classes, see src/core/damage.py)
 import segmentation_models_pytorch as smp
 import torch
 import torch.nn as nn
 import yaml
+
+from src.models.checkpoint import config_without_pretrained, load_weights, require_weights_file
 
 def load_config(config_path="configs/config.yaml"):
     with open(config_path) as f:
@@ -38,11 +40,10 @@ def get_model(config):
     return DamageSegmentationModel(config)
 
 def load_trained_model(checkpoint_path, config, device="cpu"):
-    model = get_model(config)
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
-    model.to(device)
-    model.eval()
-    return model      
+    """Build the U-Net and load trained weights (bare or a training bundle)."""
+    require_weights_file(checkpoint_path)
+    model = get_model(config_without_pretrained(config))
+    return load_weights(model, checkpoint_path, device)      
 
 # TEST
 if __name__ == "__main__":

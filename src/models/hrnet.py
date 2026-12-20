@@ -3,6 +3,8 @@ import segmentation_models_pytorch as smp
 import torch
 import torch.nn as nn
 
+from src.models.checkpoint import config_without_pretrained, load_weights, require_weights_file
+
 class HRNetSegmentationModel(nn.Module):
     def __init__(self, config):
         super(HRNetSegmentationModel, self).__init__()
@@ -35,11 +37,10 @@ def get_model(config):
     return HRNetSegmentationModel(config)
 
 def load_trained_model(checkpoint_path, config, device="cpu"):
-    model = get_model(config)
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
-    model.to(device)
-    model.eval()
-    return model
+    """Build the HRNet and load trained weights (bare or a training bundle)."""
+    require_weights_file(checkpoint_path)
+    model = get_model(config_without_pretrained(config))
+    return load_weights(model, checkpoint_path, device)
 
 def compare_models(config):
     # Instantiate U-Net
