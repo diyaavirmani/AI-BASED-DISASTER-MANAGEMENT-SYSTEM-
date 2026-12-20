@@ -1,8 +1,7 @@
 """
 Test suite for severity_resolver.py
 
-Tests the 4-layer severity resolution system with comprehensive cases.
-Instruction 111: Creates three main test cases to verify correct layer usage.
+Tests the 4-layer severity resolution system.
 """
 
 import unittest
@@ -82,24 +81,42 @@ class TestResolveFromGDACS(unittest.TestCase):
         self.assertIsNone(source)
 
 
+def _assessment(pct_intact, pct_damaged, pct_destroyed):
+    """Stand-in for a DamageAssessment row with the real field names."""
+    a = Mock()
+    a.pct_intact = pct_intact
+    a.pct_damaged = pct_damaged
+    a.pct_destroyed = pct_destroyed
+    return a
+
+
 class TestResolveFromSatellite(unittest.TestCase):
     """Test Layer 2: Satellite imagery resolution."""
     
     def test_satellite_assessments_exist(self):
-        """Should compute score from major_damage and destroyed pixels."""
+        """Score is the share of building pixels that are damaged or destroyed."""
         mock_session = Mock()
-        mock_assessment = Mock()
-        mock_assessment.major_damage_pixels = 100
-        mock_assessment.destroyed_pixels = 50
-        mock_assessment.total_pixels = 1000
-        
-        mock_session.query.return_value.filter.return_value.all.return_value = [mock_assessment]
+        # 60% intact, 30% damaged, 10% destroyed of all pixels -> 40% of buildings
+        mock_session.query.return_value.filter.return_value.all.return_value = [
+            _assessment(60.0, 30.0, 10.0)
+        ]
         
         score, source = resolve_from_satellite('event_123', mock_session)
         
-        # (100 + 50) / 1000 = 0.15
-        self.assertEqual(score, 0.15)
+        self.assertAlmostEqual(score, 0.4)
         self.assertEqual(source, 'satellite_model')
+    
+    def test_satellite_averages_assessments(self):
+        """Several assessments are averaged."""
+        mock_session = Mock()
+        mock_session.query.return_value.filter.return_value.all.return_value = [
+            _assessment(10.0, 0.0, 0.0),   # 0.0
+            _assessment(0.0, 5.0, 5.0),    # 1.0
+        ]
+        
+        score, source = resolve_from_satellite('event_123', mock_session)
+        
+        self.assertAlmostEqual(score, 0.5)
     
     def test_satellite_no_assessments(self):
         """Should return (None, None) when no assessments found."""
@@ -111,19 +128,17 @@ class TestResolveFromSatellite(unittest.TestCase):
         self.assertIsNone(score)
         self.assertIsNone(source)
     
-    def test_satellite_score_clamped(self):
-        """Score should be clamped to 0-1 range."""
+    def test_satellite_no_buildings(self):
+        """Assessments with no building pixels give no score."""
         mock_session = Mock()
-        mock_assessment = Mock()
-        mock_assessment.major_damage_pixels = 2000
-        mock_assessment.destroyed_pixels = 1000
-        mock_assessment.total_pixels = 1000  # Results in 3.0
-        
-        mock_session.query.return_value.filter.return_value.all.return_value = [mock_assessment]
+        mock_session.query.return_value.filter.return_value.all.return_value = [
+            _assessment(0.0, 0.0, 0.0)
+        ]
         
         score, source = resolve_from_satellite('event_123', mock_session)
         
-        self.assertEqual(score, 1.0)  # Clamped to max
+        self.assertIsNone(score)
+        self.assertIsNone(source)
 
 
 class TestResolveFromImage(unittest.TestCase):
@@ -183,6 +198,18 @@ class TestResolveFromImage(unittest.TestCase):
         self.assertEqual(score, 1.0)
         self.assertEqual(source, 'image_analysis')
     
+    def test_real_analyzer_output(self):
+        """Labels from social_image_analyzer are phrases in 'severity_label'."""
+        image_results = [
+            {'severity_label': 'severe widespread major damage', 'severity_confidence': 0.8},
+            {'severity_label': 'no visible damage normal', 'severity_confidence': 0.9},
+        ]
+        
+        score, source = resolve_from_image(image_results)
+        
+        self.assertEqual(score, 0.75)
+        self.assertEqual(source, 'image_analysis')
+    
     def test_empty_results(self):
         """Should handle empty results list."""
         score, source = resolve_from_image([])
@@ -237,9 +264,15 @@ class TestResolveFromText(unittest.TestCase):
         
         score, source = resolve_from_text(text)
         
-        # 'completely destroyed' = 0.9 (phrase match)
-        self.assertIsNotNone(score)
-        self.assertGreater(score, 0.0)
+        # 'complete destruction' = 0.95 (phrase match)
+        self.assertEqual(score, 0.95)
+    
+    def test_whole_words_only(self):
+        """'minority' must not match the keyword 'minor'."""
+        score, source = resolve_from_text("A minority of homes lost power.")
+        
+        self.assertIsNone(score)
+        self.assertIsNone(source)
     
     def test_empty_text(self):
         """Should handle empty text."""
@@ -326,11 +359,9 @@ class TestResolveSeverity(unittest.TestCase):
         mock_session.query.return_value.filter.return_value.first.return_value = mock_event
         
         # Satellite layer has data
-        mock_assess = Mock()
-        mock_assess.major_damage_pixels = 100
-        mock_assess.destroyed_pixels = 50
-        mock_assess.total_pixels = 1000
-        mock_session.query.return_value.filter.return_value.all.return_value = [mock_assess]
+        mock_session.query.return_value.filter.return_value.all.return_value = [
+            _assessment(60.0, 30.0, 10.0)
+        ]
         
         text = "catastrophic"  # Would match Layer 4
         image_results = []

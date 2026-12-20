@@ -13,6 +13,7 @@ the severity is marked as unresolved.
 """
 
 import logging
+import re
 from typing import Dict, List, Tuple, Optional, Any
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ SEVERITY_KEYWORDS: Dict[str, float] = {
     "catastrophic": 1.0,
     "apocalyptic": 1.0,
     "total destruction": 0.95,
+    "complete destruction": 0.95,
     "completely destroyed": 0.9,
     "massive": 0.8,
     "severe": 0.75,
@@ -79,8 +81,8 @@ def resolve_from_satellite(event_id: str, db_session: Any) -> Tuple[Optional[flo
     """
     Layer 2: Query damage assessments from satellite imagery.
     
-    Sums major_damage and destroyed pixels across all DamageAssessment
-    records for this event, divides by total pixels to get a normalized score.
+    Averages, over all DamageAssessment rows for this event, the share of
+    building pixels the model called damaged or destroyed.
     
     Parameters
     ----------
@@ -92,10 +94,11 @@ def resolve_from_satellite(event_id: str, db_session: Any) -> Tuple[Optional[flo
     Returns
     -------
     Tuple[Optional[float], Optional[str]]
-        (computed_score, 'satellite_model') if assessments exist,
-        (None, None) if no assessments found
+        (computed_score, 'satellite_model') if assessments with building
+        pixels exist, (None, None) otherwise
     """
     try:
+        from src.core.damage import building_shares
         from src.database.models import DamageAssessment
         
         assessments = db_session.query(DamageAssessment).filter(
@@ -106,22 +109,16 @@ def resolve_from_satellite(event_id: str, db_session: Any) -> Tuple[Optional[flo
             logger.info(f"Event {event_id}: No satellite assessments found")
             return (None, None)
         
-        total_major_damage = 0
-        total_destroyed = 0
-        total_pixels = 0
-        
+        scores = []
         for assessment in assessments:
-            if hasattr(assessment, 'major_damage_pixels') and assessment.major_damage_pixels:
-                total_major_damage += assessment.major_damage_pixels
-            if hasattr(assessment, 'destroyed_pixels') and assessment.destroyed_pixels:
-                total_destroyed += assessment.destroyed_pixels
-            if hasattr(assessment, 'total_pixels') and assessment.total_pixels:
-                total_pixels += assessment.total_pixels
+            shares = building_shares(
+                assessment.pct_intact, assessment.pct_damaged, assessment.pct_destroyed
+            )
+            if shares is not None:
+                scores.append((shares["damaged"] + shares["destroyed"]) / 100)
         
-        if total_pixels > 0:
-            computed_score = (total_major_damage + total_destroyed) / total_pixels
-            # Clamp to 0-1 range
-            computed_score = min(1.0, max(0.0, computed_score))
+        if scores:
+            computed_score = min(1.0, max(0.0, sum(scores) / len(scores)))
             logger.info(f"Event {event_id}: Satellite score = {computed_score}")
             return (computed_score, 'satellite_model')
     except Exception as e:
@@ -142,7 +139,9 @@ def resolve_from_image(image_analysis_results: List[Dict[str, Any]]) -> Tuple[Op
     ----------
     image_analysis_results : List[Dict[str, Any]]
         List of image analysis dicts from social_image_analyzer.py with fields:
-        'severity' (label), 'severity_confidence' (float)
+        'severity_label' (a phrase such as "severe widespread major damage";
+        its first word sets the score) and 'severity_confidence' (float).
+        A plain 'severity' word is also accepted.
         
     Returns
     -------
@@ -150,12 +149,13 @@ def resolve_from_image(image_analysis_results: List[Dict[str, Any]]) -> Tuple[Op
         (highest_score, 'image_analysis') if any results qualify,
         (None, None) otherwise
     """
-    # Severity label to score mapping
+    # First word of the label to score
     severity_map = {
         'catastrophic': 1.0,
         'severe': 0.75,
         'moderate': 0.5,
         'minor': 0.25,
+        'no': 0.0,    # "no visible damage normal"
         'none': 0.0,
     }
     
@@ -166,7 +166,9 @@ def resolve_from_image(image_analysis_results: List[Dict[str, Any]]) -> Tuple[Op
     qualifying_scores = []
     
     for result in image_analysis_results:
-        severity = result.get('severity', '').lower()
+        label = result.get('severity_label') or result.get('severity') or ''
+        words = label.lower().split()
+        severity = words[0] if words else ''
         confidence = result.get('severity_confidence', 0.0)
         
         # Filter to only results where confidence > 0.6
@@ -189,8 +191,10 @@ def resolve_from_text(cleaned_text: str) -> Tuple[Optional[float], Optional[str]
     """
     Layer 4: Extract severity from text using keyword matching.
     
-    Searches cleaned text for keywords in SEVERITY_KEYWORDS dictionary
-    and returns the highest matching score.
+    Searches cleaned text for keywords in SEVERITY_KEYWORDS (whole words and
+    phrases only, so "minority" does not match "minor") and returns the
+    highest matching score. Negation is not handled: "no severe damage"
+    still scores as severe.
     
     Parameters
     ----------
@@ -213,7 +217,7 @@ def resolve_from_text(cleaned_text: str) -> Tuple[Optional[float], Optional[str]
     
     # Iterate through SEVERITY_KEYWORDS
     for keyword, score in SEVERITY_KEYWORDS.items():
-        if keyword in text_lower:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", text_lower):
             matching_scores.append(score)
             matched_keywords.append(keyword)
     
