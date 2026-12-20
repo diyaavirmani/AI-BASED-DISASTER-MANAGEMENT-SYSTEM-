@@ -71,9 +71,14 @@ SAR (radar) image from after it. Every pixel is labelled:
 | 2 | Damaged building |
 | 3 | Destroyed building |
 
-BRIGHT's code is Apache-2.0 and its data card lists CC BY-SA 4.0. Optical
-images for three events (Ukraine, Myanmar and Mexico) cannot be
-redistributed and must be fetched separately, as BRIGHT's tutorial explains.
+BRIGHT's code is Apache-2.0. The data licence depends on the source. The
+dataset card's licence section says most optical images (from Maxar) and
+their labels are **CC BY-NC 4.0, so non-commercial use only**; the SAR
+images and La Palma's optical images are CC BY 4.0. (The card's metadata tag
+says CC BY-SA 4.0, but the licence section is more specific.) To be safe,
+treat the data, and models trained on it, as non-commercial. Optical images
+for three events (Ukraine, Myanmar and Mexico) are not in the download and
+must be fetched separately, as BRIGHT's tutorial explains.
 Paper: Chen et al., *BRIGHT*, Earth System Science Data, 2025
 (arXiv 2501.06019). Code: github.com/ChenHongruixuan/BRIGHT.
 
