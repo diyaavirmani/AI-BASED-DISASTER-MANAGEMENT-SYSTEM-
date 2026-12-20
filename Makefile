@@ -4,7 +4,7 @@
 PYTHON ?= .venv/bin/python
 UV ?= uv
 
-.PHONY: help install lock run test lint check docker
+.PHONY: help install lock run web test lint check docker
 
 help: ## List the available commands
 	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -19,6 +19,10 @@ lock: ## Re-pin dependencies after editing requirements.in or requirements-dev.i
 
 run: ## Start the API on http://127.0.0.1:8000
 	$(PYTHON) -m uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
+
+web: ## Start the dashboard on http://localhost:5173 (needs Node.js 20+)
+	test -d frontend/node_modules || (cd frontend && npm ci)
+	cd frontend && npm run dev
 
 test: ## Run the tests
 	$(PYTHON) -m pytest -q

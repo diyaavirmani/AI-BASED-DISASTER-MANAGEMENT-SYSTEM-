@@ -7,27 +7,28 @@ cell or a relief organisation's mapping team could use to see where help is
 needed first, combined with reports from people on the ground and a plan for
 sending response teams.
 
-> **Status: research prototype, being rebuilt.** The damage model trains in
-> Colab, but the app does not run end to end yet: the API crashes on start
-> and the dashboard shows no data. The table below is strict about what
-> works. The rebuild is happening in this repository, one reviewed change at
-> a time.
+> **Status: research prototype, being rebuilt.** The API starts, every
+> address answers, and the dashboard shows whatever is in the database. No
+> trained weights are published yet, so out of the box the app runs without
+> a damage model and says so at `/health`. The table below is strict about
+> what works. The rebuild is happening in this repository, one reviewed
+> change at a time.
 
 ## What works today
 
 | Part | Status | Notes |
 |---|---|---|
-| Damage model training (`notebooks/DisasterAI_Training.ipynb`) | Works, with known issues | U-Net and HRNet train on BRIGHT in Colab. The class names are wrong (see Results) and the scores are not comparable with published ones yet. |
-| API server (`src/api/`) | Broken | Crashes on start: two files have syntax errors and the routes package imports the wrong objects. Every address is also doubled (`/api/disasters/api/disasters/`). |
-| Damage model inside the app | Broken | The loader cannot read the checkpoint the notebook saves. |
-| Dashboard (`frontend/`) | Broken | Calls four addresses the API does not have, so the map stays empty. |
-| Resource planner (`src/models/resource_allocator.py`) | Broken | `/allocate` crashes. Routes are straight lines and every arrival time is 30 minutes; no road network is used yet. |
+| Damage model training (`notebooks/DisasterAI_Training.ipynb`) | Works, with known issues | U-Net and HRNet train on BRIGHT in Colab. The notebook's class names are wrong (see Results) and the scores are not comparable with published ones yet. |
+| API server (`src/api/`) | Works | Starts, and every address answers; a test calls each one. Inference runs as a background task whose status is kept in memory, so run a single process. |
+| Damage model inside the app | Works once weights are added | Put the weights at `models/checkpoints/active_model.pth` (none are published yet). The loader reads the notebook's checkpoint, and images are prepared exactly as in training (a test compares the two). `/health` says whether the model loaded and, if not, why. |
+| Dashboard (`frontend/`) | Works | Map, damage metrics, alert feed and resource panel read the API and refresh every 30 seconds. The map uses free OpenFreeMap tiles, so no key is needed. It is empty until an event has an assessment. |
+| Resource planner (`src/models/resource_allocator.py`) | Works, simple | Ranks zones by building damage (and population when known) and picks the nearest resource of each needed type. Distances and times are straight-line estimates; no road network is used yet. |
 | LSTM risk predictor | Experimental, not usable | Trained on 32 examples and scored AUC 0.516, no better than chance. Its feature builder in `src/models/zone_predictor.py` used random numbers; it now raises an error instead. |
 | Satellite and Landsat fetchers (`src/data_pipeline/`) | Written, not connected | Not called by the app. They save images without map coordinates and fetch only dates before the disaster. |
 | Social media collection | Written, not connected | X and Reddit clients exist but are not called. X is now paid and Reddit's public API is closing. |
-| Severity resolver | Experimental, not used | First answer wins, and two of its four layers cannot read real data. See [docs/SEVERITY.md](docs/SEVERITY.md). |
+| Severity resolver | Experimental, not used | First answer wins, and the text layer does not understand negation ("no severe damage"). See [docs/SEVERITY.md](docs/SEVERITY.md). |
 | Text filter (`nlp_filter.py`) | Basic | Whole-word keyword filter; a trained classifier comes later. |
-| Tests and CI | Running, red | `make check` and GitHub Actions run lint, compile, import and tests. They fail until the start-up crashes are fixed. |
+| Tests and CI | Passing | `make check` and GitHub Actions run lint, compile, import and 84 tests, including a call to every API address and a full inference run on a small test image. |
 
 ## Quick start
 
@@ -43,10 +44,31 @@ make check     # lint, compile, import the API, run the tests
 `make help` lists the other commands. Copy `.env.example` to `.env` and
 fill in only the keys you need; never commit `.env`.
 
-Once the start-up crashes are fixed, `make run` starts the API at
-http://127.0.0.1:8000 (interactive docs at `/docs`), and `make docker` is
-meant to start the API and dashboard together. A "replay mode" that loads one past
-disaster from BRIGHT onto the map is the first milestone of the rebuild.
+To run the app:
+
+```bash
+make run   # API at http://127.0.0.1:8000, interactive docs at /docs
+make web   # dashboard at http://localhost:5173 (needs Node.js 20 or newer)
+```
+
+`make docker` is meant to start both with Docker Compose instead.
+
+The dashboard stays empty until there is data. Create an event, then run
+an assessment on a pre-event optical image and a post-event SAR image (this
+needs the model weights):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/disasters \
+  -H 'Content-Type: application/json' \
+  -d '{"event_type": "earthquake", "name": "Test event"}'
+
+curl -X POST http://127.0.0.1:8000/api/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"event_id": 1, "optical_path": "data/raw/pre.tif", "sar_path": "data/raw/post.tif"}'
+```
+
+A "replay mode" that loads one past disaster from BRIGHT onto the map in
+one step is the next milestone of the rebuild.
 
 Dependencies are pinned in `requirements.txt` (the app) and
 `requirements-dev.txt` (adds training, export and test tools). To change
@@ -106,7 +128,9 @@ Why they are not comparable yet:
 
 - The notebook names the classes `no_damage, minor, major, destroyed`, but
   BRIGHT's labels are background, intact, damaged and destroyed. So "minor
-  damage" in the old outputs means "intact building".
+  damage" in the old outputs means "intact building". The app now uses
+  BRIGHT's names everywhere (`src/core/damage.py`); the notebook keeps the
+  old ones until the model is retrained.
 - The score is averaged over batches of four tiles, validation tiles with
   little building area are dropped, and the official test split is never
   used. Published BRIGHT scores use the whole test split at once.
@@ -141,6 +165,7 @@ level; its ROC curve below is the diagonal of a random guess.
 ```
 src/
   api/              FastAPI app, routes and request schemas
+  core/             damage class names shared by every part
   database/         SQLAlchemy models and the SQLite connection
   data_pipeline/    satellite, Landsat and social media fetchers, image
                     preprocessing, text filter, severity resolver
@@ -160,7 +185,8 @@ docs/               SEVERITY.md, images, archive/ (old build logs)
 
 1. **Make it run and make it honest** (weeks 1–2): fix the start-up crashes
    and addresses, load the trained model, fix the class names, connect the
-   dashboard, close basic security gaps, and add replay mode.
+   dashboard, close basic security gaps, and add replay mode. Done so far:
+   everything except the security fixes and replay mode.
 2. **Fix the damage model** (weeks 3–6): full-resolution training, honest
    inputs, BRIGHT's own scoring code, and a held-out-disaster test.
 3. **Model benchmark** (weeks 7–11): compare many vision models fairly,

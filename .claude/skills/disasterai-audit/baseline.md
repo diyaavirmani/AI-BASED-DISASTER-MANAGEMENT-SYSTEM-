@@ -6,7 +6,14 @@
 
 Statuses: `open`, `fixed`, `n/a` (feature not built yet). Severity: high, medium, low.
 
-Since this baseline, the December 2026 clean-up (branch `chore/repo-cleanup`) removed most of the slop below and rewrote the README. The next audit should mark those items fixed and then update this file.
+Since this baseline, the December 2026 clean-up (branch `chore/repo-cleanup`) removed most of the slop below and rewrote the README. The fix round after it (branch `fix/make-it-run`) made the app run; for this file that means:
+
+- #5 CORS: origins now come from `configs/config.yaml` (`api.cors_origins`).
+- #14 input validation: partly better. Resource types are a fixed list and `/deploy` takes a typed body; other free-text fields are unchanged.
+- Also found: task IDs are now random; Compose binds to 127.0.0.1 and no longer uses `--reload`; dependencies are pinned; `/allocate` no longer returns internal error text.
+- Still open, for the security phase: #4 (`/predict` opens any path or URL it is given), #6 (`torch.load` without `weights_only=True`), #10 and #18 (no authentication).
+
+Line numbers in the tables refer to `31efce1`. The next audit should re-check every line and then update this file.
 
 ## Security (the 18 checks)
 
