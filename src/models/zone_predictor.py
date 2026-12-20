@@ -59,30 +59,15 @@ def prepare_zone_features(zone_id, end_date, lookback_days=30):
     elevation_mean, slope_mean
     
     Returns: numpy array of shape (lookback_days, 8)
+
+    Not implemented yet. This used to fill every feature with random numbers,
+    so any risk score built on it meant nothing. Real features need weather,
+    seismic and terrain sources (phase 4 of the roadmap).
     """
-    # Placeholder implementation - in real system, fetch from APIs/databases
-    features = []
-    
-    for i in range(lookback_days):
-        date = end_date - timedelta(days=lookback_days - 1 - i)
-        
-        # Synthetic data for demonstration
-        daily_max_temp = 25 + 5 * np.sin(2 * np.pi * date.timetuple().tm_yday / 365) + np.random.normal(0, 2)
-        daily_rainfall_mm = max(0, np.random.exponential(2))
-        daily_wind_speed = np.random.gamma(2, 2)
-        seismic_count_24h = np.random.poisson(0.1)
-        max_seismic_magnitude = 0 if seismic_count_24h == 0 else np.random.uniform(2, 5)
-        historical_disaster_count = np.random.poisson(0.05)
-        elevation_mean = 500 + np.random.normal(0, 50)
-        slope_mean = np.random.uniform(0, 30)
-        
-        features.append([
-            daily_max_temp, daily_rainfall_mm, daily_wind_speed,
-            seismic_count_24h, max_seismic_magnitude, historical_disaster_count,
-            elevation_mean, slope_mean
-        ])
-    
-    return np.array(features)
+    raise NotImplementedError(
+        "prepare_zone_features needs real weather, seismic and terrain data "
+        "(planned for phase 4); it no longer returns random numbers"
+    )
 
 def predict_risk_map(model, zones_list, current_date):
     """

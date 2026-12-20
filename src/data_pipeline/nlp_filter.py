@@ -8,10 +8,23 @@ After text processing and image analysis, it also resolves the severity of the
 disaster using the severity_resolver module (4-layer priority approach).
 """
 
+import json
 import logging
+import re
 from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
+
+# Words that mark a post as being about a disaster. Matched as whole words,
+# so "flood" does not match "floodlight". This simple list is a baseline;
+# phase 3 of the roadmap replaces it with a trained crisis-text classifier.
+DEFAULT_DISASTER_KEYWORDS = [
+    "flood", "flooding", "floods", "earthquake", "quake", "tremor",
+    "cyclone", "hurricane", "typhoon", "storm", "landslide", "tsunami",
+    "wildfire", "fire", "explosion", "collapsed", "collapse", "damage",
+    "damaged", "destroyed", "rescue", "trapped", "evacuate", "evacuation",
+    "injured", "missing", "disaster",
+]
 
 
 def load_social_data(json_file: str) -> List[Dict[str, Any]]:
@@ -26,9 +39,20 @@ def load_social_data(json_file: str) -> List[Dict[str, Any]]:
     -------
     List[Dict[str, Any]]
         List of report dictionaries with text, timestamps, and metadata.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the file does not exist.
+    ValueError
+        If the file does not hold a JSON list of objects.
     """
     logger.info(f"Loading social media data from {json_file}")
-    return []
+    with open(json_file, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+        raise ValueError(f"{json_file} must contain a JSON list of report objects")
+    return data
 
 
 def filter_relevant_reports(
@@ -48,10 +72,22 @@ def filter_relevant_reports(
     Returns
     -------
     List[Dict[str, Any]]
-        Filtered reports determined to be relevant to disaster response.
+        Reports whose text contains at least one keyword as a whole word
+        (case-insensitive). The text is read from ``cleaned_text`` or ``text``.
     """
     logger.info(f"Filtering {len(reports)} social reports for relevance")
-    return reports 
+    words = keywords if keywords is not None else DEFAULT_DISASTER_KEYWORDS
+    if not words:
+        return []
+    pattern = re.compile(
+        r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE
+    )
+    relevant = []
+    for report in reports:
+        text = report.get("cleaned_text") or report.get("text") or ""
+        if pattern.search(text):
+            relevant.append(report)
+    return relevant
 
 
 # INSTRUCTION 110: Main integration function
